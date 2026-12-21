@@ -1,1 +1,36 @@
-build.yml
+name: Build NOVA APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -q NOVA-v2.zip
+      - name: Restore signing key
+        env:
+          KEY: ${{ secrets.KEYSTORE }}
+        run: |
+          test -n "$KEY" || { echo "KEYSTORE secret is missing"; exit 1; }
+          echo "$KEY" | base64 -d > "$RUNNER_TEMP/nova.jks"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle assembleDebug --no-daemon
+        working-directory: NOVA-GITHUB-FIXED
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/nova.jks
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk NOVA.apk
+          gh release create "v$GITHUB_RUN_NUMBER" NOVA.apk --title "NOVA v$GITHUB_RUN_NUMBER" --notes "New build" --latest
