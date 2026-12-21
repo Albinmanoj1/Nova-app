@@ -1,35 +1,19 @@
-name: Clone SONIC as NOVA
-on: workflow_dispatch
-permissions:
-  contents: write
-jobs:
-  clone:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Download SONIC and apktool
-        run: |
-          curl -fL -o sonic.apk https://github.com/thenameisyash69/SONIC/releases/latest/download/SONIC-2.0-release.apk
-          curl -fL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
-      - name: Rename to NOVA
+- name: Rename to NOVA
         run: |
           java -jar apktool.jar d sonic.apk -o src
+
           find src/res src/AndroidManifest.xml -name '*.xml' -print0 | xargs -0 sed -i -E '/<(string|item)|android:label/ s/\bSONIC\b|\bSonic\b/NOVA/g'
+
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ { s/\bSONIC\b|\bSonic\b/NOVA/g; s/wake up sonic/wake up nova/g }'
+
+          mkdir -p src/res/values
+          cat > src/res/values/styles.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.NOVA" parent="@android:style/Theme.Material.Light.NoActionBar">
+                  <item name="android:colorAccent">#00E5FF</item>
+              </style>
+          </resources>
+          EOF
+
           java -jar apktool.jar b src -o unsigned.apk
-      - name: Sign
-        env:
-          KEY: ${{ secrets.KEYSTORE }}
-        run: |
-          echo "$KEY" | base64 -d > nova.jks
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/zipalign" -p -f 4 unsigned.apk aligned.apk
-          "$BT/apksigner" sign --ks nova.jks --ks-pass pass:android --ks-key-alias nova --out NOVA-clone.apk aligned.apk
-      - name: Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "clone-$GITHUB_RUN_NUMBER" NOVA-clone.apk --repo "$GITHUB_REPOSITORY" --latest=false --title "NOVA (from SONIC)" --notes "Modified copy of SONIC by thenameisyash69 (Apache License 2.0, https://github.com/thenameisyash69/SONIC). Changes: renamed to NOVA and re-signed."
