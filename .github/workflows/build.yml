@@ -25,6 +25,112 @@ jobs:
           sed -i 's|androidx\.compose\.material3\.NavigationBarItem(|NavigationBarItem(|' "$F"
           sed -i '/^import androidx\.compose\.material3\.Button$/i import androidx.compose.material3.NavigationBarItem' "$F"
           grep -q '^import androidx.compose.material3.NavigationBarItem' "$F" || { echo "NavigationBarItem import not added"; exit 1; }
+      - name: New settings screen
+        run: |
+          D=NOVA-GITHUB-FIXED/app/src/main
+          cat > $D/java/com/nova/assistant/NovaSettings.kt <<'KT'
+          package com.nova.assistant
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.net.Uri
+          import android.provider.Settings
+          import androidx.activity.compose.BackHandler
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+
+          private val Page = Color(0xFF0E0D12)
+          private val Card2 = Color(0xFF17161C)
+          private val Line = Color(0xFF29282F)
+          private val Accent = Color(0xFF98A0D8)
+          private val Soft = Color(0xFF8E8D96)
+
+          @Composable
+          private fun Group(title: String, body: @Composable ColumnScope.() -> Unit) {
+              if (title.isNotEmpty()) Text(title, color = Soft, fontSize = 12.sp, letterSpacing = 2.sp,
+                  modifier = Modifier.padding(top = 26.dp, bottom = 10.dp))
+              Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Card2)
+                  .border(1.dp, Line, RoundedCornerShape(22.dp)), content = body)
+          }
+
+          @Composable
+          private fun Item(icon: String, title: String, value: String = "", onClick: (() -> Unit)? = null,
+                           body: (@Composable ColumnScope.() -> Unit)? = null) {
+              var open by remember { mutableStateOf(false) }
+              Row(Modifier.fillMaxWidth().clickable { if (body != null) open = !open else onClick?.invoke() }.padding(16.dp),
+                  verticalAlignment = Alignment.CenterVertically) {
+                  Box(Modifier.size(38.dp).border(1.dp, Line, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                      Text(icon, color = Accent, fontSize = 18.sp)
+                  }
+                  Text(title, Modifier.weight(1f).padding(horizontal = 14.dp), color = Color.White, fontSize = 16.sp)
+                  Text(value, color = Soft, fontSize = 13.sp)
+                  Text(if (open) "  \u2304" else "  \u203a", color = Soft, fontSize = 20.sp)
+              }
+              if (open && body != null) Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp), content = body)
+              HorizontalDivider(color = Line)
+          }
+
+          @Composable
+          fun NovaSettings(back: () -> Unit) {
+              val c = LocalContext.current
+              val pkg = Uri.parse("package:" + c.packageName)
+              fun go(i: Intent) { try { c.startActivity(i) } catch (e: Exception) { } }
+              var user by remember { mutableStateOf(Prefs.s(c, "user", "")) }
+              BackHandler { back() }
+              Column(Modifier.fillMaxSize().background(Page).verticalScroll(rememberScrollState()).padding(20.dp)) {
+                  Box(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
+                      Text("\u2039", Modifier.clickable { back() }.padding(horizontal = 8.dp), color = Color.White, fontSize = 34.sp)
+                      Text("Settings", Modifier.align(Alignment.Center), color = Color.White, fontSize = 30.sp, fontFamily = FontFamily.Serif)
+                  }
+                  Group("YOUR NOVA") {
+                      Item("\u263a", "You", user.ifBlank { "Set name" }) {
+                          OutlinedTextField(user, { user = it.take(20); Prefs.putS(c, "user", user) },
+                              Modifier.fillMaxWidth(), label = { Text("Your name") }, singleLine = true)
+                      }
+                      Item("\u221e", "Assistant", Prefs.s(c, "name", "Nova")) { VoiceAndOrb(c) }
+                  }
+                  Group("APP") {
+                      Item("\u266a", "Conversation") {
+                          ModeRow(c)
+                          PrefSwitch(c, K.CONTINUOUS, "Continuous listening", "Keep listening after each command", true)
+                          PrefSwitch(c, K.SCREEN, "Read the screen", "Needs Screen control")
+                          PrefSwitch(c, K.DIRECT, "Direct message", "Send without asking")
+                          PrefSwitch(c, K.BOSS, "Call me Boss", "NOVA addresses you as Boss")
+                      }
+                      Item("\u2641", "Language") { LangRow(c); CountryRow(c) }
+                      Item("\u26a1", "Set as phone assistant", "Set up", onClick = { go(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) })
+                  }
+                  Group("ADVANCED") {
+                      Item("\u26bf", "Key", Prefs.s(c, K.API_KEY).takeLast(4).let { if (it.isEmpty()) "Not set" else "\u2022\u2022\u2022\u2022$it" }) { AiBlock(c) }
+                      Item("\u2699", "Permissions") {
+                          ManageRow("Screen control", if (NovaState.a11y) "Connected" else "Not connected") { go(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                          ManageRow("Notification access", "Media control") { go(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                          ManageRow("System settings", "For brightness") { go(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, pkg)) }
+                          ManageRow("Battery optimization", "Background listening") { go(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                      }
+                  }
+                  Group("ABOUT") {
+                      Item("\u26bf", "Privacy", onClick = { go(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) })
+                      Item("\u2709", "Telegram", "@sammucicbot", onClick = { go(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/sammucicbot"))) })
+                      Item("\u21bb", "Restart onboarding", onClick = { Prefs.putB(c, K.ONBOARDED, false); (c as? Activity)?.recreate() })
+                  }
+                  Spacer(Modifier.height(30.dp))
+              }
+          }
+          KT
+          sed -i '/fun SettingsScreen/!s/\bSettingsScreen\b/NovaSettings/g' $D/java/com/nova/assistant/MainActivity.kt
+          grep -q 'android.intent.action.ASSIST' $D/AndroidManifest.xml || sed -i '0,/<\/intent-filter>/s//<\/intent-filter><intent-filter><action android:name="android.intent.action.ASSIST"\/><category android:name="android.intent.category.DEFAULT"\/><\/intent-filter>/' $D/AndroidManifest.xml
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
