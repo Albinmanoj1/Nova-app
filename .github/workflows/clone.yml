@@ -49,6 +49,7 @@ jobs:
 
           public class Boot extends ContentProvider implements Application.ActivityLifecycleCallbacks {
               private boolean checked;
+              private Activity added;
 
               public boolean onCreate() {
                   ((Application) getContext().getApplicationContext()).registerActivityLifecycleCallbacks(this);
@@ -56,8 +57,31 @@ jobs:
               }
 
               public void onActivityResumed(final Activity a) {
-                  if (checked || !a.getClass().getName().endsWith("MainActivity")) return;
+                  if (!a.getClass().getName().endsWith("MainActivity")) return;
+                  if (added != a) {
+                      added = a;
+                      android.widget.Button b = new android.widget.Button(a);
+                      b.setText("Check update");
+                      b.setAlpha(0.8f);
+                      b.setOnClickListener(new android.view.View.OnClickListener() {
+                          public void onClick(android.view.View v) { check(a, true); }
+                      });
+                      android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM | android.view.Gravity.RIGHT);
+                      lp.setMargins(0, 0, 24, 140);
+                      a.addContentView(b, lp);
+                  }
+                  if (checked) return;
                   checked = true;
+                  check(a, false);
+              }
+
+              private void toast(final Activity a, final String m) {
+                  a.runOnUiThread(new Runnable() {
+                      public void run() { android.widget.Toast.makeText(a, m, android.widget.Toast.LENGTH_LONG).show(); }
+                  });
+              }
+
+              private void check(final Activity a, final boolean tapped) {
                   new Thread(new Runnable() {
                       public void run() {
                           try {
@@ -66,7 +90,10 @@ jobs:
                               JSONObject j = new JSONObject(new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next());
                               long newest = Long.parseLong(j.getString("tag_name").substring(1));
                               long mine = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionCode;
-                              if (newest <= mine) return;
+                              if (newest <= mine) {
+                                  if (tapped) toast(a, "You have the latest version.");
+                                  return;
+                              }
                               final String url = j.getJSONArray("assets").getJSONObject(0).getString("browser_download_url");
                               a.runOnUiThread(new Runnable() {
                                   public void run() {
@@ -85,6 +112,7 @@ jobs:
                               });
                           } catch (Exception e) {
                               checked = false;
+                              if (tapped) toast(a, "Could not check for updates.");
                           }
                       }
                   }).start();
