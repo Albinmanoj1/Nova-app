@@ -45,6 +45,10 @@ jobs:
           # notification icon
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E 's#invoke-virtual(/range)? (\{[^}]*\}), Landroid/app/Notification\$Builder;->setSmallIcon\((I|Landroid/graphics/drawable/Icon;)\)#invoke-static\1 \2, Lcom/nova/update/Icon;->set(Landroid/app/Notification$Builder;\3)#'
           echo "icon calls changed: $(grep -r 'Lcom/nova/update/Icon;->set' src/smali* | wc -l)"
+          # NOVA Tap: own accessibility service for pause and "tap number"
+          mkdir -p src/res/xml
+          echo '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android" android:accessibilityEventTypes="typeWindowStateChanged" android:accessibilityFeedbackType="feedbackGeneric" android:canRetrieveWindowContent="true"/>' > src/res/xml/nova_tap.xml
+          sed -i 's#</application>#<service android:name="com.nova.update.Tap" android:label="NOVA Tap" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="false"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/nova_tap"/></service></application>#' src/AndroidManifest.xml
           java -jar apktool.jar b src -o unsigned.apk
       - name: Add update button
         run: |
@@ -172,6 +176,108 @@ jobs:
                           }
                       }
                   }
+              }
+              if (!list.isEmpty() && Tap.handle(list.get(0).toLowerCase().trim())) list.clear();
+          }
+          EOF
+          cat > upd/com/nova/update/Tap.java <<'EOF'
+          package com.nova.update;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.content.Context;
+          import android.graphics.Rect;
+          import android.media.AudioManager;
+          import android.view.KeyEvent;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import android.widget.Toast;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.List;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          public class Tap extends AccessibilityService {
+              private static Tap me;
+              private static final String PAUSE = "^(?:pause(?: (?:the )?(?:video|song))?(?: (?:cheyy?u?|aakk?u))?|(?:video|song|paattu?) (?:pause(?: (?:cheyy?u?|aakk?u))?|nirth?u)|stop (?:the )?(?:video|song))$";
+              private static final String RESUME = "^(?:resume(?: (?:the )?(?:video|song))?|play (?:the )?video|(?:video|song|paattu?) (?:play|resume)(?: (?:cheyy?u?|aakk?u))?)$";
+              private static final String NUM = "(\\d{1,2}(?:st|nd|rd|th)?|one|two|three|four|five|first|second|third|fourth|fifth|onn?amathe|randamathe|moonn?amathe|naalamathe|anchamathe|onnu|randu|moonn?u|naalu|anju)";
+              private static final String END = "(?: (?:ee|e|aa))?(?: (?:video|song|paattu?|one|result))?(?: (?:tap|click|open|play)(?: (?:cheyy?u?|aakk?u))?| (?:vekk?u?|idu))?$";
+              private static final Pattern[] PICK = {
+                  Pattern.compile("^(?:tap|click|open|play|select)(?: on)?(?: the)? (?:(?:video|song|number) )?" + NUM + END),
+                  Pattern.compile("^(?:video|song|number|paattu?) " + NUM + END),
+                  Pattern.compile("^" + NUM + "(?: (?:ee|e|aa))? (?:video|song|paattu?|one|result)(?: (?:tap|click|open|play)(?: (?:cheyy?u?|aakk?u))?| (?:vekk?u?|idu))?$")
+              };
+              private static final String[][] WORDS = {
+                  {"one", "first", "onn"}, {"two", "second", "rand"}, {"three", "third", "moon"},
+                  {"four", "fourth", "naal"}, {"five", "fifth", "anc", "anj"}
+              };
+
+              protected void onServiceConnected() { me = this; }
+              public void onDestroy() { me = null; super.onDestroy(); }
+              public void onAccessibilityEvent(AccessibilityEvent e) {}
+              public void onInterrupt() {}
+
+              public static boolean handle(String t) {
+                  if (me == null) return false;
+                  if (t.matches(PAUSE)) return me.media(KeyEvent.KEYCODE_MEDIA_PAUSE);
+                  if (t.matches(RESUME)) return me.media(KeyEvent.KEYCODE_MEDIA_PLAY);
+                  for (Pattern p : PICK) {
+                      Matcher m = p.matcher(t);
+                      if (m.find()) return me.pick(number(m.group(1)));
+                  }
+                  return false;
+              }
+
+              private static int number(String w) {
+                  if (Character.isDigit(w.charAt(0))) return Integer.parseInt(w.replaceAll("\\D", ""));
+                  for (int i = 0; i < WORDS.length; i++)
+                      for (String s : WORDS[i])
+                          if (w.startsWith(s)) return i + 1;
+                  return 0;
+              }
+
+              private boolean media(int key) {
+                  AudioManager a = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
+                  a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+                  return true;
+              }
+
+              private boolean pick(int n) {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null || n < 1) return false;
+                  List<AccessibilityNodeInfo> rows = new ArrayList<AccessibilityNodeInfo>();
+                  collect(root, rows);
+                  Collections.sort(rows, new Comparator<AccessibilityNodeInfo>() {
+                      public int compare(AccessibilityNodeInfo x, AccessibilityNodeInfo y) {
+                          Rect a = new Rect(), b = new Rect();
+                          x.getBoundsInScreen(a);
+                          y.getBoundsInScreen(b);
+                          return a.top - b.top;
+                      }
+                  });
+                  if (n > rows.size()) {
+                      Toast.makeText(this, "Screen-il " + rows.size() + " items mathrame ullu", Toast.LENGTH_SHORT).show();
+                      return true;
+                  }
+                  rows.get(n - 1).performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                  return true;
+              }
+
+              private void collect(AccessibilityNodeInfo node, List<AccessibilityNodeInfo> out) {
+                  if (node == null || !node.isVisibleToUser()) return;
+                  Rect r = new Rect();
+                  node.getBoundsInScreen(r);
+                  int w = getResources().getDisplayMetrics().widthPixels;
+                  int h = getResources().getDisplayMetrics().heightPixels;
+                  if (node.isClickable() && r.width() > w * 0.6 && r.height() > h * 0.05
+                          && r.height() < h * 0.6 && r.top > h * 0.1 && r.bottom < h * 0.92) {
+                      out.add(node);
+                      return;
+                  }
+                  for (int i = 0; i < node.getChildCount(); i++) collect(node.getChild(i), out);
               }
           }
           EOF
