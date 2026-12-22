@@ -22,12 +22,6 @@ jobs:
           unzip -q NOVA-v2.zip
           test -d NOVA-GITHUB-FIXED/app
 
-      - name: Check NOVA feature source
-        run: |
-          echo "Checking source files for NOVA features..."
-          find NOVA-GITHUB-FIXED/app/src/main \
-            -type f \( -name "*.kt" -o -name "*.java" \)
-
       - name: Change Boss to Bea
         run: |
           python3 - <<'PY'
@@ -50,8 +44,10 @@ jobs:
                   try:
                       old = p.read_text()
                       new = old
+
                       for a, b in replacements.items():
                           new = new.replace(a, b)
+
                       if new != old:
                           p.write_text(new)
                           changed += 1
@@ -71,7 +67,12 @@ jobs:
           from pathlib import Path
 
           root = Path("NOVA-GITHUB-FIXED/app")
-          candidates = [root / "build.gradle", root / "build.gradle.kts"]
+
+          candidates = [
+              root / "build.gradle",
+              root / "build.gradle.kts"
+          ]
+
           version = 200000 + int(os.environ["BUILD_VERSION"])
           found = False
 
@@ -80,6 +81,7 @@ jobs:
                   continue
 
               data = path.read_text()
+
               updated, count = re.subn(
                   r'(?m)^(\s*versionCode\s*(?:=\s*)?)\d+',
                   lambda m: m.group(1) + str(version),
@@ -94,7 +96,9 @@ jobs:
                   break
 
           if not found:
-              raise SystemExit("Numeric versionCode not found")
+              raise SystemExit(
+                  "Numeric versionCode not found in app Gradle file"
+              )
           PY
 
       - name: Setup Java
@@ -106,6 +110,7 @@ jobs:
       - name: Configure Android SDK
         run: |
           SDK="/usr/local/lib/android/sdk"
+
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
@@ -116,6 +121,8 @@ jobs:
             echo "sdkmanager not found"
             exit 1
           fi
+
+          echo "Using SDK Manager: $SDKMANAGER"
 
           yes | "$SDKMANAGER" --licenses || true
 
@@ -142,7 +149,9 @@ jobs:
             echo "KEYSTORE secret missing"
             exit 1
           }
+
           echo "$KEY" | base64 -d > "$RUNNER_TEMP/nova.jks"
+
           test -s "$RUNNER_TEMP/nova.jks"
 
       - name: Verify original signing key
@@ -167,14 +176,18 @@ jobs:
           STORE_PASSWORD="${STORE_PASSWORD:-android}"
           KEY_PASSWORD="${KEY_PASSWORD:-android}"
           KEY_ALIAS="${KEY_ALIAS:-nova}"
+
           TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+
           INPUT="NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk"
 
           test -f "$INPUT"
+
           mkdir -p release
 
           "$TOOLS/zipalign" -f -p 4 \
-            "$INPUT" "$RUNNER_TEMP/nova-aligned.apk"
+            "$INPUT" \
+            "$RUNNER_TEMP/nova-aligned.apk"
 
           "$TOOLS/apksigner" sign \
             --ks "$RUNNER_TEMP/nova.jks" \
@@ -184,24 +197,47 @@ jobs:
             --out release/NOVA.apk \
             "$RUNNER_TEMP/nova-aligned.apk"
 
-          "$TOOLS/apksigner" verify --verbose release/NOVA.apk
+          "$TOOLS/apksigner" verify --verbose \
+            release/NOVA.apk
+
+      - name: Create NOVA Update Information
+        env:
+          BUILD_VERSION: ${{ github.run_number }}
+        run: |
+          TAG="v$((200000 + BUILD_VERSION))"
+
+          cat > release/update.json <<EOF
+          {
+            "versionCode": $((200000 + BUILD_VERSION)),
+            "versionName": "$TAG",
+            "apkUrl": "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/NOVA.apk",
+            "releaseUrl": "https://github.com/$GITHUB_REPOSITORY/releases/latest",
+            "updateMessage": "A new NOVA update is available!"
+          }
+          EOF
+
+          cat release/update.json
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: NOVA-APK
-          path: release/NOVA.apk
+          path: |
+            release/NOVA.apk
+            release/update.json
           if-no-files-found: error
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_VERSION: ${{ github.run_number }}
         run: |
-          TAG="v$((200000 + GITHUB_RUN_NUMBER))"
+          TAG="v$((200000 + BUILD_VERSION))"
 
           gh release create "$TAG" \
             release/NOVA.apk \
+            release/update.json \
             --repo "$GITHUB_REPOSITORY" \
             --title "NOVA $TAG" \
-            --notes "NOVA Girlfriend Mode and Voice Pack update" \
+            --notes "NOVA update available!" \
             --latest
