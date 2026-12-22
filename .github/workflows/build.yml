@@ -1,91 +1,50 @@
 name: Build NOVA APK
-
 on:
   workflow_dispatch:
-
 permissions:
   contents: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Extract NOVA project
-        run: unzip -q NOVA-v2.zip
-
+      - uses: actions/checkout@v4
+      - run: unzip -q NOVA-v2.zip
       - name: Set About version text
         run: |
           F=NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/MainActivity.kt
-
           sed -i 's|"NOVA build " + c.packageManager.getPackageInfo(c.packageName, 0).versionCode|"NOVA V" + c.packageManager.getPackageInfo(c.packageName, 0).versionName?.substringBefore(".")|' "$F"
-
-          grep -q '"NOVA V"' "$F" || {
-            echo "About text not changed"
-            exit 1
-          }
-
-      - name: Fix NavigationBarItem import
+          grep -q '"NOVA V"' "$F" || { echo "About text not changed"; exit 1; }
+      - name: Add Telegram link in About
         run: |
           F=NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/MainActivity.kt
-
-          if ! grep -q 'import androidx.compose.material3.NavigationBarItem' "$F"; then
-            sed -i '/^import androidx.compose.material3./a import androidx.compose.material3.NavigationBarItem' "$F"
-          fi
-
-          echo "NavigationBarItem import checked"
-
+          sed -i '/"NOVA V"/a\            androidx.compose.material3.TextButton(onClick = { c.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://t.me/sammucicbot"))) }) { Text("Telegram: @sammucicbot") }' "$F"
+          grep -q 't.me/sammucicbot' "$F" || { echo "Telegram link not added"; exit 1; }
+      - name: Fix NavigationBarItem error
+        run: |
+          F=NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/MainActivity.kt
+          sed -i 's|androidx\.compose\.material3\.NavigationBarItem(|NavigationBarItem(|' "$F"
+          sed -i '/^import androidx\.compose\.material3\.Button$/i import androidx.compose.material3.NavigationBarItem' "$F"
+          grep -q '^import androidx.compose.material3.NavigationBarItem' "$F" || { echo "NavigationBarItem import not added"; exit 1; }
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
         run: |
-          test -n "$KEY" || {
-            echo "KEYSTORE secret is missing"
-            exit 1
-          }
-
+          test -n "$KEY" || { echo "KEYSTORE secret is missing"; exit 1; }
           echo "$KEY" | base64 -d > "$RUNNER_TEMP/nova.jks"
-          test -s "$RUNNER_TEMP/nova.jks"
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
-      - name: Build NOVA APK
+      - run: gradle assembleDebug --no-daemon
         working-directory: NOVA-GITHUB-FIXED
         env:
           KEYSTORE_FILE: ${{ runner.temp }}/nova.jks
-        run: |
-          gradle :app:assembleDebug --no-daemon --stacktrace
-
-      - name: Verify APK
-        run: |
-          APK=NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk
-
-          test -s "$APK" || {
-            echo "APK not generated"
-            exit 1
-          }
-
-          echo "NOVA APK build successful"
-
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk NOVA.apk
-
-          gh release create "v$((200000+GITHUB_RUN_NUMBER))" NOVA.apk \
-            --title "NOVA v$GITHUB_RUN_NUMBER" \
-            --notes "New build" \
-            --latest
+          gh release create "v$((200000+GITHUB_RUN_NUMBER))" NOVA.apk --title "NOVA v$GITHUB_RUN_NUMBER" --notes "New build" --latest
