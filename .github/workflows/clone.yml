@@ -43,8 +43,8 @@ jobs:
           fi
           sed -i 's#</application>#<provider android:name="com.nova.update.Boot" android:authorities="com.nova.assistant.update" android:exported="false"/></application>#' src/AndroidManifest.xml
           # notification icon
-          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E 's#invoke-virtual(/range)? (\{[^}]*\}), Landroid/app/Notification\$Builder;->setSmallIcon\(I\)#invoke-static\1 \2, Lcom/nova/update/Icon;->set(Landroid/app/Notification$Builder;I)#'
-          grep -rq 'Lcom/nova/update/Icon;->set' src/smali*
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E 's#invoke-virtual(/range)? (\{[^}]*\}), Landroid/app/Notification\$Builder;->setSmallIcon\((I|Landroid/graphics/drawable/Icon;)\)#invoke-static\1 \2, Lcom/nova/update/Icon;->set(Landroid/app/Notification$Builder;\3)#'
+          echo "icon calls changed: $(grep -r 'Lcom/nova/update/Icon;->set' src/smali* | wc -l)"
           java -jar apktool.jar b src -o unsigned.apk
       - name: Add update button
         run: |
@@ -182,6 +182,10 @@ jobs:
           import android.graphics.Path;
 
           public class Icon {
+              public static Notification.Builder set(Notification.Builder b, android.graphics.drawable.Icon old) {
+                  return set(b, 0);
+              }
+
               public static Notification.Builder set(Notification.Builder b, int old) {
                   Bitmap m = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
                   Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
