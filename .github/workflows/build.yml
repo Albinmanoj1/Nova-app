@@ -3,6 +3,9 @@ name: Build NOVA APK
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: write
@@ -12,231 +15,53 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Extract NOVA project
         run: |
-          test -f NOVA-v2.zip
           unzip -q NOVA-v2.zip
+          test -d NOVA-GITHUB-FIXED/app
 
-          test -d NOVA-GITHUB-FIXED
+      - name: Change Boss to Bea
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("NOVA-GITHUB-FIXED/app/src/main")
+          replacements = {
+              "Call me Boss": "Call me Bea",
+              "NOVA addresses you as Boss": "NOVA addresses you as Bea",
+          }
+
+          changed = 0
+
+          for p in root.rglob("*"):
+              if p.is_file() and p.suffix in (
+                  ".kt", ".java", ".xml", ".json",
+                  ".txt", ".properties"
+              ):
+                  try:
+                      old = p.read_text()
+                      new = old
+
+                      for a, b in replacements.items():
+                          new = new.replace(a, b)
+
+                      if new != old:
+                          p.write_text(new)
+                          changed += 1
+                  except UnicodeDecodeError:
+                      pass
+
+          print("Updated files:", changed)
+          PY
 
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Restore signing key
-        env:
-          KEY: ${{ secrets.KEYSTORE }}
-        run: |
-          test -n "$KEY" || {
-            echo "KEYSTORE secret missing"
-            exit 1
-          }
-
-          echo "$KEY" | base64 -d > "$RUNNER_TEMP/nova.jks"
-          test -s "$RUNNER_TEMP/nova.jks"
-
-      - name: Add NOVA Update System
-        working-directory: NOVA-GITHUB-FIXED
-        run: |
-          mkdir -p app/src/main/java/com/nova/assistant
-
-          cat > app/src/main/java/com/nova/assistant/NovaUpdater.java <<'EOF'
-          package com.nova.assistant;
-
-          import android.app.Activity;
-          import android.app.Application;
-          import android.app.AlertDialog;
-          import android.content.ContentProvider;
-          import android.content.ContentValues;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.DialogInterface;
-          import android.database.Cursor;
-          import android.net.Uri;
-          import android.os.Bundle;
-          import android.widget.Toast;
-
-          import org.json.JSONObject;
-
-          import java.net.HttpURLConnection;
-          import java.net.URL;
-          import java.util.Scanner;
-
-          public class NovaUpdater extends ContentProvider
-              implements Application.ActivityLifecycleCallbacks {
-
-              private long lastCheck = 0;
-
-              @Override
-              public boolean onCreate() {
-                  Context context = getContext();
-
-                  if (context != null) {
-                      Application app =
-                          (Application) context.getApplicationContext();
-
-                      app.registerActivityLifecycleCallbacks(this);
-                  }
-
-                  return true;
-              }
-
-              @Override
-              public void onActivityResumed(final Activity activity) {
-
-                  if (!activity.getClass().getName().endsWith("MainActivity"))
-                      return;
-
-                  long now = System.currentTimeMillis();
-
-                  if (now - lastCheck < 60000) return;
-
-                  lastCheck = now;
-
-                  new Thread(() -> checkUpdate(activity)).start();
-              }
-
-              private void checkUpdate(final Activity activity) {
-
-                  HttpURLConnection connection = null;
-
-                  try {
-                      URL url = new URL(
-                          "https://api.github.com/repos/Albinmanoj1/Nova-app/releases/latest"
-                      );
-
-                      connection = (HttpURLConnection) url.openConnection();
-                      connection.setRequestProperty(
-                          "Accept", "application/vnd.github+json"
-                      );
-                      connection.setConnectTimeout(15000);
-                      connection.setReadTimeout(15000);
-
-                      JSONObject release = new JSONObject(
-                          new Scanner(connection.getInputStream(), "UTF-8")
-                          .useDelimiter("\\A").next()
-                      );
-
-                      String tag = release.getString("tag_name")
-                          .replaceAll("[^0-9]", "");
-
-                      long latest = Long.parseLong(tag);
-
-                      long installed = activity.getPackageManager()
-                          .getPackageInfo(
-                              activity.getPackageName(), 0
-                          ).versionCode;
-
-                      String download = null;
-
-                      for (int i = 0;
-                           i < release.getJSONArray("assets").length();
-                           i++) {
-
-                          JSONObject asset = release.getJSONArray("assets")
-                              .getJSONObject(i);
-
-                          if ("NOVA.apk".equals(asset.getString("name"))) {
-                              download = asset.getString("browser_download_url");
-                              break;
-                          }
-                      }
-
-                      if (download == null || latest <= installed)
-                          return;
-
-                      final String apkUrl = download;
-
-                      activity.runOnUiThread(() -> {
-
-                          if (activity.isFinishing()) return;
-
-                          new AlertDialog.Builder(activity)
-                              .setTitle("NOVA Update Available")
-                              .setMessage(
-                                  "A new NOVA version is available.\n\n" +
-                                  "Would you like to update now?"
-                              )
-                              .setPositiveButton(
-                                  "Update",
-                                  (dialog, which) -> {
-                                      Intent intent = new Intent(
-                                          Intent.ACTION_VIEW,
-                                          Uri.parse(apkUrl)
-                                      );
-
-                                      activity.startActivity(intent);
-                                  }
-                              )
-                              .setNegativeButton("Later", null)
-                              .setCancelable(true)
-                              .show();
-                      });
-
-                  } catch (Exception e) {
-                      android.util.Log.e(
-                          "NOVA_UPDATE",
-                          "Update check failed",
-                          e
-                      );
-                  } finally {
-                      if (connection != null)
-                          connection.disconnect();
-                  }
-              }
-
-              @Override public void onActivityCreated(Activity a, Bundle b) {}
-              @Override public void onActivityStarted(Activity a) {}
-              @Override public void onActivityPaused(Activity a) {}
-              @Override public void onActivityStopped(Activity a) {}
-              @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
-              @Override public void onActivityDestroyed(Activity a) {}
-
-              @Override public Cursor query(
-                  Uri u, String[] p, String s, String[] a, String o
-              ) { return null; }
-
-              @Override public String getType(Uri u) { return null; }
-
-              @Override public Uri insert(Uri u, ContentValues v) { return null; }
-
-              @Override public int delete(Uri u, String s, String[] a) { return 0; }
-
-              @Override public int update(
-                  Uri u, ContentValues v, String s, String[] a
-              ) { return 0; }
-          }
-          EOF
-
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("app/src/main/AndroidManifest.xml")
-          s = p.read_text()
-
-          if 'android.permission.INTERNET' not in s:
-              s = s.replace(
-                  '<application',
-                  '<uses-permission android:name="android.permission.INTERNET"/>\n<application',
-                  1
-              )
-
-          if 'com.nova.assistant.NovaUpdater' not in s:
-              s = s.replace(
-                  '</application>',
-                  '<provider android:name="com.nova.assistant.NovaUpdater" android:authorities="com.nova.assistant.novaupdater" android:exported="false"/></application>',
-                  1
-              )
-
-          p.write_text(s)
-          PY
-
-          echo "NOVA updater added."
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -245,31 +70,23 @@ jobs:
 
       - name: Build NOVA APK
         working-directory: NOVA-GITHUB-FIXED
-        env:
-          KEYSTORE_FILE: ${{ runner.temp }}/nova.jks
         run: |
           gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Verify APK
+      - name: Prepare APK
         run: |
-          APK="NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk"
-
-          test -f "$APK"
-
           mkdir -p release
-          cp "$APK" release/NOVA.apk
+          cp NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk release/NOVA.apk
 
-          ls -lh release/NOVA.apk
-
-      - name: Publish NOVA Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v$((200000+GITHUB_RUN_NUMBER))"
+          TAG="v$((200000 + GITHUB_RUN_NUMBER))"
 
           gh release create "$TAG" \
             release/NOVA.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --title "NOVA v$GITHUB_RUN_NUMBER" \
-            --notes "NOVA update release" \
+            --title "NOVA $TAG" \
+            --notes "NOVA Bea update build" \
             --latest
