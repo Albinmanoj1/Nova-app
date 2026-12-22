@@ -9,6 +9,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: unzip -q NOVA-v2.zip
+      - name: Set About version text
+        run: |
+          F=NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/MainActivity.kt
+          sed -i 's|"NOVA build " + c.packageManager.getPackageInfo(c.packageName, 0).versionCode|"NOVA V" + c.packageManager.getPackageInfo(c.packageName, 0).versionName?.substringBefore(".")|' "$F"
+          grep -q '"NOVA V"' "$F" || { echo "About text not changed"; exit 1; }
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
