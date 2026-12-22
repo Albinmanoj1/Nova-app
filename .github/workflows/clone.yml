@@ -17,4 +17,26 @@ jobs:
       - name: Rename to NOVA
         run: |
           java -jar apktool.jar d sonic.apk -o src
-          find src/res src/AndroidManif
+          find src/res src/AndroidManifest.xml -name '*.xml' -print0 | xargs -0 sed -i -E '/<(string|item)|android:label/ s/\bSONIC\b|\bSonic\b/NOVA/g'
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ { s/\bSONIC\b|\bSonic\b/NOVA/g; s/wake up sonic/wake up nova/g }'
+          # same package as NOVA and a higher version, so it installs as an update
+          sed -i -E 's/package="com\.project\.sonic"/package="com.nova.assistant"/; s/(authorities|targetPackage)="com\.project\.sonic/\1="com.nova.assistant/g; s/com\.project\.sonic\.DYNAMIC/com.nova.assistant.DYNAMIC/g' src/AndroidManifest.xml
+          find src/res -name '*.xml' -print0 | xargs -0 sed -i 's/targetPackage="com\.project\.sonic"/targetPackage="com.nova.assistant"/g'
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ s/"com\.project\.sonic"/"com.nova.assistant"/'
+          sed -i -E "s/(versionCode:).*/\1 $((100000+GITHUB_RUN_NUMBER))/" src/apktool.yml
+          grep -q "versionCode: 1000" src/apktool.yml
+          java -jar apktool.jar b src -o unsigned.apk
+      - name: Sign
+        env:
+          KEY: ${{ secrets.KEYSTORE }}
+        run: |
+          echo "$KEY" | base64 -d > nova.jks
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -p -f 4 unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks nova.jks --ks-pass pass:android --ks-key-alias nova --out NOVA-clone.apk aligned.apk
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp NOVA-clone.apk NOVA.apk
+          gh release create "v$((100000+GITHUB_RUN_NUMBER))" NOVA.apk --repo "$GITHUB_REPOSITORY" --latest --title "NOVA (from SONIC)" --notes "Modified copy of SONIC by thenameisyash69 (Apache License 2.0, https://github.com/thenameisyash69/SONIC). Changes: renamed to NOVA, package and version changed, re-signed."
