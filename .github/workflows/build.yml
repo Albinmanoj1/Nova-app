@@ -1,7 +1,5 @@
 name: Build NOVA APK
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -33,4 +31,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk NOVA.apk
-          gh release create "v$GITHUB_RUN_NUMBER" NOVA.apk --title "NOVA v$GITHUB_RUN_NUMBER" --notes "New build" --latest
+          gh release create "v$((200000+GITHUB_RUN_NUMBER))" NOVA.apk --title "NOVA v$GITHUB_RUN_NUMBER" --notes "New build" --latest
