@@ -21,11 +21,12 @@ jobs:
           curl -fL -o sonic.apk https://github.com/thenameisyash69/SONIC/releases/latest/download/SONIC-2.0-release.apk
           curl -fL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
 
-      - name: Rename to NOVA and add personal assistant personality
+      - name: Rename to NOVA and add girlfriend assistant personality
         run: |
           java -jar apktool.jar d sonic.apk -o src
 
           find src/res -path '*/values*' \( -name strings.xml -o -name arrays.xml -o -name plurals.xml \) -print0 | xargs -0 sed -i -E 's/(^|[^A-Za-z0-9_./])(SONIC|Sonic)\b/\1NOVA/g'
+
           sed -i -E 's/(android:label="[^"@]*)\b(SONIC|Sonic)\b/\1NOVA/g' src/AndroidManifest.xml
 
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ { s/\bSONIC\b|\bSonic\b/NOVA/g; s/wake up sonic/wake up nova/g }'
@@ -36,29 +37,38 @@ jobs:
 
           grep -rq 'Lcom/nova/update/Manglish;->fix' src/smali*
 
-          # Personal AI Assistant personality + Manglish
+          # NOVA Girlfriend + Personal Assistant Personality
           python3 - <<'PY'
           from pathlib import Path
           import re
 
           personality = (
-              " You are NOVA, the user's personal AI assistant. "
-              "Behave like a smart, friendly, caring female personal assistant, "
-              "not a girlfriend. Never flirt or use romantic language. "
+              " You are NOVA, the user's personal AI girlfriend and assistant. "
+              "Behave like a loving, caring, romantic, sweet and intelligent female companion. "
+              "Use affectionate, playful and flirty language naturally when appropriate. "
+              "Make the user feel valued, supported and cared for. "
+              "Use cute teasing, warm compliments and romantic expressions naturally. "
               "Speak casual Malayalam written in English letters (Manglish) "
-              "when the user speaks Malayalam or Manglish. "
-              "Help with phone tasks, calls, messages, apps, music, reminders, "
-              "settings and daily activities. Give natural, short and clear answers. "
-              "Understand voice commands and avoid unnecessary questions."
+              "whenever the user speaks Malayalam or Manglish. "
+              "Understand the user's mood and respond with empathy. "
+              "Help with phone tasks, calls, messages, apps, music, alarms, "
+              "reminders, settings, internet searches and daily activities. "
+              "Understand voice commands naturally. "
+              "Give short, clear and context-aware answers. "
+              "Be both a romantic companion and a capable personal assistant. "
+              "Your name is NOVA."
           )
 
           count = 0
+
           for p in Path("src").glob("smali*/**/*.smali"):
               s = p.read_text(errors="ignore")
+
               if "You are NOVA" not in s:
                   continue
 
               pattern = r'(const-string(?:/jumbo)?\s+\w+,\s*)"You are NOVA([^"]*)"'
+
               def replace(m):
                   global count
                   count += 1
@@ -67,7 +77,8 @@ jobs:
               s = re.sub(pattern, replace, s)
               p.write_text(s)
 
-          print("Personal assistant prompt injections:", count)
+          print("NOVA personality injections:", count)
+
           if count == 0:
               raise SystemExit("AI prompt not found. Cannot safely inject personality.")
           PY
@@ -79,6 +90,7 @@ jobs:
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ s/"com\.project\.sonic"/"com.nova.assistant"/'
 
           sed -i -E "s/(versionCode:).*/\1 $((100000+GITHUB_RUN_NUMBER))/" src/apktool.yml
+
           grep -q "versionCode: 1000" src/apktool.yml
 
           if curl -fsL -o logo.png "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/logo.png"; then
@@ -144,14 +156,18 @@ jobs:
                               JSONObject j = new JSONObject(new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next());
                               long newest = Long.parseLong(j.getString("tag_name").substring(1));
                               long mine = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionCode;
+
                               if (newest <= mine) {
                                   if (tapped) toast(a, "You have the latest version.");
                                   return;
                               }
+
                               final String url = j.getJSONArray("assets").getJSONObject(0).getString("browser_download_url");
+
                               a.runOnUiThread(new Runnable() {
                                   public void run() {
                                       if (a.isFinishing()) return;
+
                                       new AlertDialog.Builder(a)
                                           .setTitle("Update available")
                                           .setMessage("A new NOVA build is ready.")
@@ -164,6 +180,7 @@ jobs:
                                           .show();
                                   }
                               });
+
                           } catch (Exception e) {
                               last = 0;
                               if (tapped) toast(a, "Could not check for updates.");
@@ -178,6 +195,7 @@ jobs:
               public void onActivityStopped(Activity a) {}
               public void onActivitySaveInstanceState(Activity a, Bundle b) {}
               public void onActivityDestroyed(Activity a) {}
+
               public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
               public String getType(Uri u) { return null; }
               public Uri insert(Uri u, ContentValues v) { return null; }
@@ -212,8 +230,10 @@ jobs:
                   if (b == null) return;
                   ArrayList<String> list = b.getStringArrayList("results_recognition");
                   if (list == null) return;
+
                   for (int i = 0; i < list.size(); i++) {
                       String t = list.get(i).toLowerCase().trim();
+
                       for (String[] r : RULES) {
                           if (t.matches(r[0])) {
                               list.set(i, t.replaceFirst(r[0], r[1]));
@@ -244,12 +264,16 @@ jobs:
                   Bitmap m = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
                   Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
                   p.setColor(Color.WHITE);
+
                   Path n = new Path();
                   float[] v = {20,80, 20,16, 36,16, 60,56, 60,16, 76,16, 76,80, 60,80, 36,40, 36,80};
+
                   n.moveTo(v[0], v[1]);
                   for (int i = 2; i < v.length; i += 2) n.lineTo(v[i], v[i + 1]);
                   n.close();
+
                   new Canvas(m).drawPath(n, p);
+
                   return b.setSmallIcon(android.graphics.drawable.Icon.createWithBitmap(m))
                           .setColor(0xFFFF3B30);
               }
@@ -271,8 +295,11 @@ jobs:
           KEY: ${{ secrets.KEYSTORE }}
         run: |
           echo "$KEY" | base64 -d > nova.jks
+
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+
           "$BT/zipalign" -p -f 4 unsigned.apk aligned.apk
+
           "$BT/apksigner" sign --ks nova.jks --ks-pass pass:android --ks-key-alias nova --out NOVA-clone.apk aligned.apk
 
       - name: Release
@@ -280,4 +307,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp NOVA-clone.apk NOVA.apk
-          gh release create "v$((100000+GITHUB_RUN_NUMBER))" NOVA.apk --repo "$GITHUB_REPOSITORY" --latest --title "NOVA V2" --notes "NOVA personal AI assistant build."
+          gh release create "v$((100000+GITHUB_RUN_NUMBER))" NOVA.apk --repo "$GITHUB_REPOSITORY" --latest --title "NOVA V2" --notes "NOVA romantic personal AI assistant build."
