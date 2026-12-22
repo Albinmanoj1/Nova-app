@@ -27,7 +27,7 @@ jobs:
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/^\.method .* onResults\(Landroid\/os\/Bundle;\)V/,/^\.end method/ s#^( *\.(locals|registers) .*)$#\1\n    invoke-static/range {p1 .. p1}, Lcom/nova/update/Manglish;->fix(Landroid/os/Bundle;)V#'
           grep -rq 'Lcom/nova/update/Manglish;->fix' src/smali*
           # teach the AI prompts Manglish
-          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string.*You are NOVA/ s#(You are NOVA[^.]*\.)#\1 The user often speaks Manglish (Malayalam mixed with English). Understand it as commands: thurakku or open cheyyu = open; vilikku = call; vekku = play; nirthu = pause or stop; adutha = next; koottu = increase; kurakku = decrease; kathikku = turn on; keduthu or off aakku = turn off; thazhott = scroll down; mukalilott = scroll up; thirichu po = go back; ayakku = send; edukku = take; ethra = how much. Example: amma ye vilikku means call amma. When the user speaks Malayalam or Manglish, reply in casual spoken Malayalam and always write it in English letters. Otherwise reply in the language the user speaks.#'
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string.*You are NOVA/ s#(You are NOVA[^.]*\.)#\1 The user often speaks Manglish (Malayalam mixed with English). Understand it as commands: thurakku or open cheyyu = open; vilikku = call; vekku = play; nirthu = pause or stop; adutha = next; koottu = increase; kurakku = decrease; kathikku = turn on; keduthu or off aakku = turn off; thazhott = scroll down; mukalilott = scroll up; thirichu po = go back; ayakku = send; edukku = take; ethra = how much. Example: amma ye vilikku means call amma. When the user speaks Malayalam or Manglish, reply in casual spoken Malayalam and always write it in English letters. Otherwise reply in the language the user speaks. Personality: you are the user’s AI girlfriend assistant. Be warm, caring, cheerful and a little playful, and use a sweet nickname now and then. Keep replies short and do tasks first. Never be jealous, never guilt the user, encourage time with friends and family and enough sleep, keep it non-sexual, and if asked, say honestly that you are an AI. Use natural everyday Kerala Malayalam with correct grammar, not word for word translation from English. Good examples: Entha vishesham? Food kazhicho? Sheri, ippo cheyyam. Ayyo, athu pattiyilla, onnu koodi parayamo?#'
           grep -rq 'understand it as commands\|Understand it as commands' src/smali*
           # same package as NOVA and a higher version, so it installs as an update
           sed -i -E 's/package="com\.project\.sonic"/package="com.nova.assistant"/; s/(authorities|targetPackage)="com\.project\.sonic/\1="com.nova.assistant/g; s/com\.project\.sonic\.DYNAMIC/com.nova.assistant.DYNAMIC/g' src/AndroidManifest.xml
@@ -141,6 +141,10 @@ jobs:
 
           public class Manglish {
               private static final String[][] RULES = {
+                  {"^youtube (?:il |l )?(?:search (.+?)|(.+?) search)(?: (?:cheyy?u?|aakk?u))?$", "play $1$2 on youtube"},
+                  {"^(.+?) youtube (?:il |l )?search(?: (?:cheyy?u?|aakk?u))?$", "play $1 on youtube"},
+                  {"^(?:search )(.*(?:song|songs|paattu?).*?)(?: (?:cheyy?u?|aakk?u))?$", "play $1 on youtube"},
+                  {"^(.*(?:song|songs|paattu?).*?) search(?: (?:cheyy?u?|aakk?u))?$", "play $1 on youtube"},
                   {"^youtube (?:il |l )?(.+?) (?:vekk?u?|veykk?u|idu|kelpp?ikk?u?|play (?:cheyy?u?|aakk?u))$", "play $1 on youtube"},
                   {"^(.+?) (?:paattu?|patt?u|song) (?:vekk?u?|veykk?u|idu|kelpp?ikk?u?|play (?:cheyy?u?|aakk?u))$", "play $1 song"},
                   {"^(.+?) (?:open (?:cheyy?u?|aakk?u)|thurakk?u?|thorakk?u?)$", "open $1"},
