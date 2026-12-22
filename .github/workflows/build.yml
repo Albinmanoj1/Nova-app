@@ -108,8 +108,18 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # FIX: Explicit packages prevent obsolete "tools" installation
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+
+      - name: Accept Android Licenses
+        run: |
+          yes | sdkmanager --licenses || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -133,10 +143,6 @@ jobs:
           echo "$KEY" | base64 -d > "$RUNNER_TEMP/nova.jks"
 
           test -s "$RUNNER_TEMP/nova.jks"
-
-      - name: Install Android build tools
-        run: |
-          sdkmanager "build-tools;35.0.0"
 
       - name: Verify original signing key
         env:
@@ -190,6 +196,7 @@ jobs:
         with:
           name: NOVA-APK
           path: release/NOVA.apk
+          if-no-files-found: error
 
       - name: Publish GitHub Release
         env:
