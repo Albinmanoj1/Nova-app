@@ -21,10 +21,13 @@ jobs:
           find src/res -path '*/values*' \( -name strings.xml -o -name arrays.xml -o -name plurals.xml \) -print0 | xargs -0 sed -i -E 's/(^|[^A-Za-z0-9_./])(SONIC|Sonic)\b/\1NOVA/g'
           sed -i -E 's/(android:label="[^"@]*)\b(SONIC|Sonic)\b/\1NOVA/g' src/AndroidManifest.xml
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ { s/\bSONIC\b|\bSonic\b/NOVA/g; s/wake up sonic/wake up nova/g }'
-          # blue accent to Jarvis cyan
-          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i 's/0xff2e7bffL/0xff3ee0f5L/g'
+          # blue accent to red
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i 's/0xff2e7bffL/0xffff3b30L/g'
+          # offline and continuous modes: translate Manglish before the app reads it
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/^\.method .* onResults\(Landroid\/os\/Bundle;\)V/,/^\.end method/ s#^( *\.(locals|registers) .*)$#\1\n    invoke-static/range {p1 .. p1}, Lcom/nova/update/Manglish;->fix(Landroid/os/Bundle;)V#'
+          grep -rq 'Lcom/nova/update/Manglish;->fix' src/smali*
           # teach the AI prompts Manglish
-          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string.*You are NOVA/ s#(You are NOVA[^.]*\.)#\1 The user often speaks Manglish (Malayalam mixed with English). Understand it as commands: thurakku or open cheyyu = open; vilikku = call; vekku = play; nirthu = pause or stop; adutha = next; koottu = increase; kurakku = decrease; kathikku = turn on; keduthu or off aakku = turn off; thazhott = scroll down; mukalilott = scroll up; thirichu po = go back; ayakku = send; edukku = take; ethra = how much. Example: amma ye vilikku means call amma. Reply in the language the user speaks.#'
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string.*You are NOVA/ s#(You are NOVA[^.]*\.)#\1 The user often speaks Manglish (Malayalam mixed with English). Understand it as commands: thurakku or open cheyyu = open; vilikku = call; vekku = play; nirthu = pause or stop; adutha = next; koottu = increase; kurakku = decrease; kathikku = turn on; keduthu or off aakku = turn off; thazhott = scroll down; mukalilott = scroll up; thirichu po = go back; ayakku = send; edukku = take; ethra = how much. Example: amma ye vilikku means call amma. When the user speaks Malayalam or Manglish, reply in casual spoken Malayalam and always write it in English letters. Otherwise reply in the language the user speaks.#'
           grep -rq 'understand it as commands\|Understand it as commands' src/smali*
           # same package as NOVA and a higher version, so it installs as an update
           sed -i -E 's/package="com\.project\.sonic"/package="com.nova.assistant"/; s/(authorities|targetPackage)="com\.project\.sonic/\1="com.nova.assistant/g; s/com\.project\.sonic\.DYNAMIC/com.nova.assistant.DYNAMIC/g' src/AndroidManifest.xml
@@ -32,6 +35,12 @@ jobs:
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ s/"com\.project\.sonic"/"com.nova.assistant"/'
           sed -i -E "s/(versionCode:).*/\1 $((100000+GITHUB_RUN_NUMBER))/" src/apktool.yml
           grep -q "versionCode: 1000" src/apktool.yml
+          # custom icon, used only if logo.png is in the repo
+          if curl -fsL -o logo.png "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/logo.png"; then
+            mkdir -p src/res/drawable-nodpi
+            cp logo.png src/res/drawable-nodpi/nova_logo.png
+            sed -i -E 's#android:(icon|roundIcon)="@[^"]+"#android:\1="@drawable/nova_logo"#g' src/AndroidManifest.xml
+          fi
           sed -i 's#</application>#<provider android:name="com.nova.update.Boot" android:authorities="com.nova.assistant.update" android:exported="false"/></application>#' src/AndroidManifest.xml
           java -jar apktool.jar b src -o unsigned.apk
       - name: Add update button
@@ -121,9 +130,47 @@ jobs:
               public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
           }
           EOF
+          cat > upd/com/nova/update/Manglish.java <<'EOF'
+          package com.nova.update;
+
+          import android.os.Bundle;
+          import java.util.ArrayList;
+
+          public class Manglish {
+              private static final String[][] RULES = {
+                  {"^youtube (?:il |l )?(.+?) (?:vekk?u?|veykk?u|idu|kelpp?ikk?u?|play (?:cheyy?u?|aakk?u))$", "play $1 on youtube"},
+                  {"^(.+?) (?:paattu?|patt?u|song) (?:vekk?u?|veykk?u|idu|kelpp?ikk?u?|play (?:cheyy?u?|aakk?u))$", "play $1 song"},
+                  {"^(.+?) (?:open (?:cheyy?u?|aakk?u)|thurakk?u?|thorakk?u?)$", "open $1"},
+                  {"^(.+?)(?: (?:ne|ye|e))? (?:vilikk?u?|vili|call (?:cheyy?u?|aakk?u))$", "call $1"},
+                  {"^(?:volume|sound) (?:kootth?u|koott?u|kootu)$", "volume up"},
+                  {"^(?:volume|sound) (?:kurakk?u?|korakk?u?)$", "volume down"},
+                  {"^(?:torch|flash(?: ?light)?) (?:kathikk?u|on (?:cheyy?u?|aakk?u))$", "turn on the flashlight"},
+                  {"^(?:torch|flash(?: ?light)?) (?:kedutt?u|anakk?u|off (?:cheyy?u?|aakk?u))$", "turn off the flashlight"},
+                  {"^(?:thaazh?e|thazhott?u?|thaazhott?u?)(?: scroll)?(?: (?:cheyy?u?|po))?$", "scroll down"},
+                  {"^(?:mukal(?:il)?ott?u?|melott?u?)(?: scroll)?(?: (?:cheyy?u?|po))?$", "scroll up"},
+                  {"^(?:paattu?|patt?u|song) (?:nirth?u|nirthh?u)$", "pause"},
+                  {"^(?:adutha) (?:paattu?|patt?u|song|video)$", "next"}
+              };
+
+              public static void fix(Bundle b) {
+                  if (b == null) return;
+                  ArrayList<String> list = b.getStringArrayList("results_recognition");
+                  if (list == null) return;
+                  for (int i = 0; i < list.size(); i++) {
+                      String t = list.get(i).toLowerCase().trim();
+                      for (String[] r : RULES) {
+                          if (t.matches(r[0])) {
+                              list.set(i, t.replaceFirst(r[0], r[1]));
+                              break;
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
           JAR=$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          javac --release 8 -cp "$JAR" -d upd/out upd/com/nova/update/Boot.java
+          javac --release 8 -cp "$JAR" -d upd/out upd/com/nova/update/*.java
           "$BT/d8" --min-api 26 --lib "$JAR" --output upd $(find upd/out -name '*.class')
           N=$(( $(unzip -Z1 unsigned.apk | grep -cE '^classes[0-9]*\.dex$') + 1 ))
           mv upd/classes.dex "classes$N.dex"
