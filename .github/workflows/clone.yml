@@ -217,4 +217,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp NOVA-clone.apk NOVA.apk
-          gh release create "v$((100000+GITHUB_RUN_NUMBER))" NOVA.apk --repo "$GITHUB_REPOSITORY" --latest --title "NOVA (from SONIC)" --notes "Modified copy of SONIC by thenameisyash69 (Apache License 2.0, https://github.com/thenameisyash69/SONIC). Changes: renamed to NOVA, package and version changed, re-signed."
+          gh release create "v$((100000+GITHUB_RUN_NUMBER))" NOVA.apk --repo "$GITHUB_REPOSITORY" --latest --title "NOVA V2" --notes "Modified copy of SONIC by thenameisyash69 (Apache License 2.0, https://github.com/thenameisyash69/SONIC). Changes: renamed to NOVA, package and version changed, re-signed."
