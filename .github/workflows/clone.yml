@@ -17,7 +17,9 @@ jobs:
       - name: Rename to NOVA
         run: |
           java -jar apktool.jar d sonic.apk -o src
-          find src/res src/AndroidManifest.xml -name '*.xml' -print0 | xargs -0 sed -i -E '/<(string|item)|android:label/ s/\bSONIC\b|\bSonic\b/NOVA/g'
+          # only visible text: never style, theme or class names
+          find src/res -path '*/values*' \( -name strings.xml -o -name arrays.xml -o -name plurals.xml \) -print0 | xargs -0 sed -i -E 's/(^|[^A-Za-z0-9_./])(SONIC|Sonic)\b/\1NOVA/g'
+          sed -i -E 's/(android:label="[^"@]*)\b(SONIC|Sonic)\b/\1NOVA/g' src/AndroidManifest.xml
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ { s/\bSONIC\b|\bSonic\b/NOVA/g; s/wake up sonic/wake up nova/g }'
           # same package as NOVA and a higher version, so it installs as an update
           sed -i -E 's/package="com\.project\.sonic"/package="com.nova.assistant"/; s/(authorities|targetPackage)="com\.project\.sonic/\1="com.nova.assistant/g; s/com\.project\.sonic\.DYNAMIC/com.nova.assistant.DYNAMIC/g' src/AndroidManifest.xml
