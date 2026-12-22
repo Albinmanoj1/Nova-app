@@ -48,8 +48,7 @@ jobs:
           import org.json.JSONObject;
 
           public class Boot extends ContentProvider implements Application.ActivityLifecycleCallbacks {
-              private boolean checked;
-              private Activity added;
+              private long last;
 
               public boolean onCreate() {
                   ((Application) getContext().getApplicationContext()).registerActivityLifecycleCallbacks(this);
@@ -58,20 +57,9 @@ jobs:
 
               public void onActivityResumed(final Activity a) {
                   if (!a.getClass().getName().endsWith("MainActivity")) return;
-                  if (added != a) {
-                      added = a;
-                      android.widget.Button b = new android.widget.Button(a);
-                      b.setText("Check update");
-                      b.setAlpha(0.8f);
-                      b.setOnClickListener(new android.view.View.OnClickListener() {
-                          public void onClick(android.view.View v) { check(a, true); }
-                      });
-                      android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM | android.view.Gravity.RIGHT);
-                      lp.setMargins(0, 0, 24, 140);
-                      a.addContentView(b, lp);
-                  }
-                  if (checked) return;
-                  checked = true;
+                  long now = System.currentTimeMillis();
+                  if (now - last < 60000) return;
+                  last = now;
                   check(a, false);
               }
 
@@ -111,7 +99,7 @@ jobs:
                                   }
                               });
                           } catch (Exception e) {
-                              checked = false;
+                              last = 0;
                               if (tapped) toast(a, "Could not check for updates.");
                           }
                       }
