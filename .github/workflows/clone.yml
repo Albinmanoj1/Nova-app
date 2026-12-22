@@ -42,6 +42,9 @@ jobs:
             sed -i -E 's#android:(icon|roundIcon)="@[^"]+"#android:\1="@drawable/nova_logo"#g' src/AndroidManifest.xml
           fi
           sed -i 's#</application>#<provider android:name="com.nova.update.Boot" android:authorities="com.nova.assistant.update" android:exported="false"/></application>#' src/AndroidManifest.xml
+          # notification icon
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E 's#invoke-virtual(/range)? (\{[^}]*\}), Landroid/app/Notification\$Builder;->setSmallIcon\(I\)#invoke-static\1 \2, Lcom/nova/update/Icon;->set(Landroid/app/Notification$Builder;I)#'
+          grep -rq 'Lcom/nova/update/Icon;->set' src/smali*
           java -jar apktool.jar b src -o unsigned.apk
       - name: Add update button
         run: |
@@ -165,6 +168,32 @@ jobs:
                           }
                       }
                   }
+              }
+          }
+          EOF
+          cat > upd/com/nova/update/Icon.java <<'EOF'
+          package com.nova.update;
+
+          import android.app.Notification;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+
+          public class Icon {
+              public static Notification.Builder set(Notification.Builder b, int old) {
+                  Bitmap m = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  p.setColor(Color.WHITE);
+                  Path n = new Path();
+                  float[] v = {20,80, 20,16, 36,16, 60,56, 60,16, 76,16, 76,80, 60,80, 36,40, 36,80};
+                  n.moveTo(v[0], v[1]);
+                  for (int i = 2; i < v.length; i += 2) n.lineTo(v[i], v[i + 1]);
+                  n.close();
+                  new Canvas(m).drawPath(n, p);
+                  return b.setSmallIcon(android.graphics.drawable.Icon.createWithBitmap(m))
+                          .setColor(0xFFFF3B30);
               }
           }
           EOF
