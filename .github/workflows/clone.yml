@@ -21,6 +21,8 @@ jobs:
           find src/res -path '*/values*' \( -name strings.xml -o -name arrays.xml -o -name plurals.xml \) -print0 | xargs -0 sed -i -E 's/(^|[^A-Za-z0-9_./])(SONIC|Sonic)\b/\1NOVA/g'
           sed -i -E 's/(android:label="[^"@]*)\b(SONIC|Sonic)\b/\1NOVA/g' src/AndroidManifest.xml
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ { s/\bSONIC\b|\bSonic\b/NOVA/g; s/wake up sonic/wake up nova/g }'
+          # blue accent to Jarvis cyan
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i 's/0xff2e7bffL/0xff3ee0f5L/g'
           # teach the AI prompts Manglish
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string.*You are NOVA/ s#(You are NOVA[^.]*\.)#\1 The user often speaks Manglish (Malayalam mixed with English). Understand it as commands: thurakku or open cheyyu = open; vilikku = call; vekku = play; nirthu = pause or stop; adutha = next; koottu = increase; kurakku = decrease; kathikku = turn on; keduthu or off aakku = turn off; thazhott = scroll down; mukalilott = scroll up; thirichu po = go back; ayakku = send; edukku = take; ethra = how much. Example: amma ye vilikku means call amma. Reply in the language the user speaks.#'
           grep -rq 'understand it as commands\|Understand it as commands' src/smali*
