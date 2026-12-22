@@ -1,63 +1,89 @@
+
 name: Clone SONIC as NOVA
-on: workflow_dispatch
+
+on:
+  workflow_dispatch:
+
 permissions:
   contents: write
+
 jobs:
   clone:
     runs-on: ubuntu-latest
+
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - name: Download SONIC and apktool
         run: |
           curl -fL -o sonic.apk https://github.com/thenameisyash69/SONIC/releases/latest/download/SONIC-2.0-release.apk
           curl -fL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
+
       - name: Rename to NOVA
         run: |
           java -jar apktool.jar d sonic.apk -o src
-          # only visible text: never style, theme or class names
-          find src/res -path '*/values*' \( -name strings.xml -o -name arrays.xml -o -name plurals.xml \) -print0 | xargs -0 sed -i -E 's/(^|[^A-Za-z0-9_./])(SONIC|Sonic)\b/\1NOVA/g'
+
+          find src/res -path '*/values*' \( -name strings.xml -o -name arrays.xml -o -name plurals.xml \) -print0 | xargs -0 -r sed -i -E 's/(^|[^A-Za-z0-9_./])(SONIC|Sonic)\b/\1NOVA/g'
+
           sed -i -E 's/(android:label="[^"@]*)\b(SONIC|Sonic)\b/\1NOVA/g' src/AndroidManifest.xml
-          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ { s/\bSONIC\b|\bSonic\b/NOVA/g; s/wake up sonic/wake up nova/g }'
-          # blue accent to red
-          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i 's/0xff2e7bffL/0xffff3b30L/g'
-          # offline and continuous modes: translate Manglish before the app reads it
-          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/^\.method .* onResults\(Landroid\/os\/Bundle;\)V/,/^\.end method/ s#^( *\.(locals|registers) .*)$#\1\n    invoke-static/range {p1 .. p1}, Lcom/nova/update/Manglish;->fix(Landroid/os/Bundle;)V#'
+
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 -r sed -i -E '/const-string/ { s/\bSONIC\b|\bSonic\b/NOVA/g; s/wake up sonic/wake up nova/g }'
+
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 -r sed -i 's/0xff2e7bffL/0xffff3b30L/g'
+
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 -r sed -i -E '/^\.method .* onResults\(Landroid\/os\/Bundle;\)V/,/^\.end method/ s#^( *\.(locals|registers) .*)$#\1\n    invoke-static/range {p1 .. p1}, Lcom/nova/update/Manglish;->fix(Landroid/os/Bundle;)V#'
+
           grep -rq 'Lcom/nova/update/Manglish;->fix' src/smali*
-          # teach the AI prompts Manglish
-          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string.*You are NOVA/ s#(You are NOVA[^.]*\.)#\1 The user often speaks Manglish (Malayalam mixed with English). Understand it as commands: thurakku or open cheyyu = open; vilikku = call; vekku = play; nirthu = pause or stop; adutha = next; koottu = increase; kurakku = decrease; kathikku = turn on; keduthu or off aakku = turn off; thazhott = scroll down; mukalilott = scroll up; thirichu po = go back; ayakku = send; edukku = take; ethra = how much. Example: amma ye vilikku means call amma. When the user speaks Malayalam or Manglish, reply in casual spoken Malayalam and always write it in English letters. Otherwise reply in the language the user speaks. Personality: you are the user’s AI girlfriend assistant. Be warm, caring, cheerful and a little playful, and use a sweet nickname now and then. Keep replies short and do tasks first. Never be jealous, never guilt the user, encourage time with friends and family and enough sleep, keep it non-sexual, and if asked, say honestly that you are an AI. Use natural everyday Kerala Malayalam with correct grammar, not word for word translation from English. Good examples: Entha vishesham? Food kazhicho? Sheri, ippo cheyyam. Ayyo, athu pattiyilla, onnu koodi parayamo?#'
+
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 -r sed -i -E '/const-string.*You are NOVA/ s#(You are NOVA[^.]*\.)#\1 The user often speaks Manglish (Malayalam mixed with English). Understand it as commands: thurakku or open cheyyu = open; vilikku = call; vekku = play; nirthu = pause or stop; adutha = next; koottu = increase; kurakku = decrease; kathikku = turn on; keduthu or off aakku = turn off; thazhott = scroll down; mukalilott = scroll up; thirichu po = go back; ayakku = send; edukku = take; ethra = how much. Example: amma ye vilikku means call amma. When the user speaks Malayalam or Manglish, reply in casual spoken Malayalam and always write it in English letters. Otherwise reply in the language the user speaks. Personality: you are the user’s AI girlfriend assistant. Be warm, caring, cheerful and a little playful, and use a sweet nickname now and then. Keep replies short and do tasks first. Never be jealous, never guilt the user, encourage time with friends and family and enough sleep, keep it non-sexual, and if asked, say honestly that you are an AI. Use natural everyday Kerala Malayalam with correct grammar, not word for word translation from English. Good examples: Entha vishesham? Food kazhicho? Sheri, ippo cheyyam. Ayyo, athu pattiyilla, onnu koodi parayamo?#'
+
           grep -rq 'understand it as commands\|Understand it as commands' src/smali*
-          # same package as NOVA and a higher version, so it installs as an update
+
           sed -i -E 's/package="com\.project\.sonic"/package="com.nova.assistant"/; s/(authorities|targetPackage)="com\.project\.sonic/\1="com.nova.assistant/g; s/com\.project\.sonic\.DYNAMIC/com.nova.assistant.DYNAMIC/g' src/AndroidManifest.xml
-          find src/res -name '*.xml' -print0 | xargs -0 sed -i 's/targetPackage="com\.project\.sonic"/targetPackage="com.nova.assistant"/g'
-          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ s/"com\.project\.sonic"/"com.nova.assistant"/'
+
+          find src/res -name '*.xml' -print0 | xargs -0 -r sed -i 's/targetPackage="com\.project\.sonic"/targetPackage="com.nova.assistant"/g'
+
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 -r sed -i -E '/const-string/ s/"com\.project\.sonic"/"com.nova.assistant"/'
+
           sed -i -E "s/(versionCode:).*/\1 $((100000+GITHUB_RUN_NUMBER))/" src/apktool.yml
+
           grep -q "versionCode: 1000" src/apktool.yml
-          # custom icon, used only if logo.png is in the repo
+
           if curl -fsL -o logo.png "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/logo.png"; then
             mkdir -p src/res/drawable-nodpi
             cp logo.png src/res/drawable-nodpi/nova_logo.png
             sed -i -E 's#android:(icon|roundIcon)="@[^"]+"#android:\1="@drawable/nova_logo"#g' src/AndroidManifest.xml
           fi
+
           sed -i 's#</application>#<provider android:name="com.nova.update.Boot" android:authorities="com.nova.assistant.update" android:exported="false"/></application>#' src/AndroidManifest.xml
-          # notification icon
-          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E 's#invoke-virtual(/range)? (\{[^}]*\}), Landroid/app/Notification\$Builder;->setSmallIcon\((I|Landroid/graphics/drawable/Icon;)\)#invoke-static\1 \2, Lcom/nova/update/Icon;->set(Landroid/app/Notification$Builder;\3)#'
+
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 -r sed -i -E 's#invoke-virtual(/range)? (\{[^}]*\}), Landroid/app/Notification\$Builder;->setSmallIcon\((I|Landroid/graphics/drawable/Icon;)\)#invoke-static\1 \2, Lcom/nova/update/Icon;->set(Landroid/app/Notification$Builder;\3)#'
+
           echo "icon calls changed: $(grep -r 'Lcom/nova/update/Icon;->set' src/smali* | wc -l)"
-          # NOVA Tap: own accessibility service for pause and "tap number"
+
           mkdir -p src/res/xml
+
           echo '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android" android:accessibilityEventTypes="typeWindowStateChanged" android:accessibilityFeedbackType="feedbackGeneric" android:canRetrieveWindowContent="true"/>' > src/res/xml/nova_tap.xml
+
           sed -i 's#</application>#<service android:name="com.nova.update.Tap" android:label="NOVA Tap" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="false"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/nova_tap"/></service></application>#' src/AndroidManifest.xml
+
           java -jar apktool.jar b src -o unsigned.apk
-      - name: Add update button
+
+      - name: Add update button and NOVA features
         run: |
           mkdir -p upd/com/nova/update upd/out
+
           cat > upd/com/nova/update/Boot.java <<'EOF'
           package com.nova.update;
 
           import android.app.*;
           import android.content.*;
+          import android.content.ContentValues;
           import android.database.Cursor;
           import android.net.Uri;
           import android.os.Bundle;
@@ -83,7 +109,9 @@ jobs:
 
               private void toast(final Activity a, final String m) {
                   a.runOnUiThread(new Runnable() {
-                      public void run() { android.widget.Toast.makeText(a, m, android.widget.Toast.LENGTH_LONG).show(); }
+                      public void run() {
+                          android.widget.Toast.makeText(a, m, android.widget.Toast.LENGTH_LONG).show();
+                      }
                   });
               }
 
@@ -93,17 +121,34 @@ jobs:
                           try {
                               URL u = new URL("https://api.github.com/repos/Albinmanoj1/Nova-app/releases/latest");
                               HttpURLConnection c = (HttpURLConnection) u.openConnection();
-                              JSONObject j = new JSONObject(new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next());
+                              c.setConnectTimeout(10000);
+                              c.setReadTimeout(10000);
+
+                              JSONObject j = new JSONObject(
+                                  new Scanner(c.getInputStream(), "UTF-8")
+                                  .useDelimiter("\\A").next()
+                              );
+
                               long newest = Long.parseLong(j.getString("tag_name").substring(1));
-                              long mine = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionCode;
+                              long mine = a.getPackageManager()
+                                  .getPackageInfo(a.getPackageName(), 0).versionCode;
+
                               if (newest <= mine) {
                                   if (tapped) toast(a, "You have the latest version.");
+                                  c.disconnect();
                                   return;
                               }
-                              final String url = j.getJSONArray("assets").getJSONObject(0).getString("browser_download_url");
+
+                              final String url = j.getJSONArray("assets")
+                                  .getJSONObject(0)
+                                  .getString("browser_download_url");
+
+                              c.disconnect();
+
                               a.runOnUiThread(new Runnable() {
                                   public void run() {
                                       if (a.isFinishing()) return;
+
                                       new AlertDialog.Builder(a)
                                           .setTitle("Update available")
                                           .setMessage("A new NOVA build is ready.")
@@ -116,6 +161,7 @@ jobs:
                                           .show();
                                   }
                               });
+
                           } catch (Exception e) {
                               last = 0;
                               if (tapped) toast(a, "Could not check for updates.");
@@ -130,6 +176,7 @@ jobs:
               public void onActivityStopped(Activity a) {}
               public void onActivitySaveInstanceState(Activity a, Bundle b) {}
               public void onActivityDestroyed(Activity a) {}
+
               public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
               public String getType(Uri u) { return null; }
               public Uri insert(Uri u, ContentValues v) { return null; }
@@ -137,6 +184,7 @@ jobs:
               public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
           }
           EOF
+
           cat > upd/com/nova/update/Manglish.java <<'EOF'
           package com.nova.update;
 
@@ -144,6 +192,7 @@ jobs:
           import java.util.ArrayList;
 
           public class Manglish {
+
               private static final String[][] RULES = {
                   {"^youtube (?:il |l )?(?:search (.+?)|(.+?) search)(?: (?:cheyy?u?|aakk?u))?$", "play $1$2 on youtube"},
                   {"^(.+?) youtube (?:il |l )?search(?: (?:cheyy?u?|aakk?u))?$", "play $1 on youtube"},
@@ -165,10 +214,15 @@ jobs:
 
               public static void fix(Bundle b) {
                   if (b == null) return;
-                  ArrayList<String> list = b.getStringArrayList("results_recognition");
+
+                  ArrayList<String> list =
+                      b.getStringArrayList("results_recognition");
+
                   if (list == null) return;
+
                   for (int i = 0; i < list.size(); i++) {
                       String t = list.get(i).toLowerCase().trim();
+
                       for (String[] r : RULES) {
                           if (t.matches(r[0])) {
                               list.set(i, t.replaceFirst(r[0], r[1]));
@@ -176,10 +230,15 @@ jobs:
                           }
                       }
                   }
+
+                  if (!list.isEmpty() &&
+                      Tap.handle(list.get(0).toLowerCase().trim())) {
+                      list.clear();
+                  }
               }
-              if (!list.isEmpty() && Tap.handle(list.get(0).toLowerCase().trim())) list.clear();
           }
           EOF
+
           cat > upd/com/nova/update/Tap.java <<'EOF'
           package com.nova.update;
 
@@ -199,88 +258,166 @@ jobs:
           import java.util.regex.Pattern;
 
           public class Tap extends AccessibilityService {
+
               private static Tap me;
-              private static final String PAUSE = "^(?:pause(?: (?:the )?(?:video|song))?(?: (?:cheyy?u?|aakk?u))?|(?:video|song|paattu?) (?:pause(?: (?:cheyy?u?|aakk?u))?|nirth?u)|stop (?:the )?(?:video|song))$";
-              private static final String RESUME = "^(?:resume(?: (?:the )?(?:video|song))?|play (?:the )?video|(?:video|song|paattu?) (?:play|resume)(?: (?:cheyy?u?|aakk?u))?)$";
-              private static final String NUM = "(\\d{1,2}(?:st|nd|rd|th)?|one|two|three|four|five|first|second|third|fourth|fifth|onn?amathe|randamathe|moonn?amathe|naalamathe|anchamathe|onnu|randu|moonn?u|naalu|anju)";
-              private static final String END = "(?: (?:ee|e|aa))?(?: (?:video|song|paattu?|one|result))?(?: (?:tap|click|open|play)(?: (?:cheyy?u?|aakk?u))?| (?:vekk?u?|idu))?$";
+
+              private static final String PAUSE =
+                  "^(?:pause(?: (?:the )?(?:video|song))?(?: (?:cheyy?u?|aakk?u))?|(?:video|song|paattu?) (?:pause(?: (?:cheyy?u?|aakk?u))?|nirth?u)|stop (?:the )?(?:video|song))$";
+
+              private static final String RESUME =
+                  "^(?:resume(?: (?:the )?(?:video|song))?|play (?:the )?video|(?:video|song|paattu?) (?:play|resume)(?: (?:cheyy?u?|aakk?u))?)$";
+
+              private static final String NUM =
+                  "(\\d{1,2}(?:st|nd|rd|th)?|one|two|three|four|five|first|second|third|fourth|fifth|onn?amathe|randamathe|moonn?amathe|naalamathe|anchamathe|onnu|randu|moonn?u|naalu|anju)";
+
+              private static final String END =
+                  "(?: (?:ee|e|aa))?(?: (?:video|song|paattu?|one|result))?(?: (?:tap|click|open|play)(?: (?:cheyy?u?|aakk?u))?| (?:vekk?u?|idu))?$";
+
               private static final Pattern[] PICK = {
                   Pattern.compile("^(?:tap|click|open|play|select)(?: on)?(?: the)? (?:(?:video|song|number) )?" + NUM + END),
                   Pattern.compile("^(?:video|song|number|paattu?) " + NUM + END),
                   Pattern.compile("^" + NUM + "(?: (?:ee|e|aa))? (?:video|song|paattu?|one|result)(?: (?:tap|click|open|play)(?: (?:cheyy?u?|aakk?u))?| (?:vekk?u?|idu))?$")
               };
+
               private static final String[][] WORDS = {
-                  {"one", "first", "onn"}, {"two", "second", "rand"}, {"three", "third", "moon"},
-                  {"four", "fourth", "naal"}, {"five", "fifth", "anc", "anj"}
+                  {"one", "first", "onn"},
+                  {"two", "second", "rand"},
+                  {"three", "third", "moon"},
+                  {"four", "fourth", "naal"},
+                  {"five", "fifth", "anc", "anj"}
               };
 
-              protected void onServiceConnected() { me = this; }
-              public void onDestroy() { me = null; super.onDestroy(); }
+              protected void onServiceConnected() {
+                  me = this;
+              }
+
+              public void onDestroy() {
+                  me = null;
+                  super.onDestroy();
+              }
+
               public void onAccessibilityEvent(AccessibilityEvent e) {}
+
               public void onInterrupt() {}
 
               public static boolean handle(String t) {
                   if (me == null) return false;
-                  if (t.matches(PAUSE)) return me.media(KeyEvent.KEYCODE_MEDIA_PAUSE);
-                  if (t.matches(RESUME)) return me.media(KeyEvent.KEYCODE_MEDIA_PLAY);
+
+                  if (t.matches(PAUSE))
+                      return me.media(KeyEvent.KEYCODE_MEDIA_PAUSE);
+
+                  if (t.matches(RESUME))
+                      return me.media(KeyEvent.KEYCODE_MEDIA_PLAY);
+
                   for (Pattern p : PICK) {
                       Matcher m = p.matcher(t);
-                      if (m.find()) return me.pick(number(m.group(1)));
+                      if (m.find())
+                          return me.pick(number(m.group(1)));
                   }
+
                   return false;
               }
 
               private static int number(String w) {
-                  if (Character.isDigit(w.charAt(0))) return Integer.parseInt(w.replaceAll("\\D", ""));
-                  for (int i = 0; i < WORDS.length; i++)
-                      for (String s : WORDS[i])
-                          if (w.startsWith(s)) return i + 1;
+                  if (Character.isDigit(w.charAt(0)))
+                      return Integer.parseInt(w.replaceAll("\\D", ""));
+
+                  for (int i = 0; i < WORDS.length; i++) {
+                      for (String s : WORDS[i]) {
+                          if (w.startsWith(s))
+                              return i + 1;
+                      }
+                  }
+
                   return 0;
               }
 
               private boolean media(int key) {
-                  AudioManager a = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-                  a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
-                  a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+                  AudioManager a =
+                      (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+
+                  if (a == null) return false;
+
+                  a.dispatchMediaKeyEvent(
+                      new KeyEvent(KeyEvent.ACTION_DOWN, key));
+
+                  a.dispatchMediaKeyEvent(
+                      new KeyEvent(KeyEvent.ACTION_UP, key));
+
                   return true;
               }
 
               private boolean pick(int n) {
                   AccessibilityNodeInfo root = getRootInActiveWindow();
+
                   if (root == null || n < 1) return false;
-                  List<AccessibilityNodeInfo> rows = new ArrayList<AccessibilityNodeInfo>();
+
+                  List<AccessibilityNodeInfo> rows =
+                      new ArrayList<AccessibilityNodeInfo>();
+
                   collect(root, rows);
-                  Collections.sort(rows, new Comparator<AccessibilityNodeInfo>() {
-                      public int compare(AccessibilityNodeInfo x, AccessibilityNodeInfo y) {
-                          Rect a = new Rect(), b = new Rect();
-                          x.getBoundsInScreen(a);
-                          y.getBoundsInScreen(b);
-                          return a.top - b.top;
-                      }
-                  });
+
+                  Collections.sort(rows,
+                      new Comparator<AccessibilityNodeInfo>() {
+                          public int compare(
+                              AccessibilityNodeInfo x,
+                              AccessibilityNodeInfo y) {
+
+                              Rect a = new Rect();
+                              Rect b = new Rect();
+
+                              x.getBoundsInScreen(a);
+                              y.getBoundsInScreen(b);
+
+                              return a.top - b.top;
+                          }
+                      });
+
                   if (n > rows.size()) {
-                      Toast.makeText(this, "Screen-il " + rows.size() + " items mathrame ullu", Toast.LENGTH_SHORT).show();
+                      Toast.makeText(
+                          this,
+                          "Screen-il " + rows.size() + " items mathrame ullu",
+                          Toast.LENGTH_SHORT
+                      ).show();
+
                       return true;
                   }
-                  rows.get(n - 1).performAction(AccessibilityNodeInfo.ACTION_CLICK);
+
+                  rows.get(n - 1).performAction(
+                      AccessibilityNodeInfo.ACTION_CLICK);
+
                   return true;
               }
 
-              private void collect(AccessibilityNodeInfo node, List<AccessibilityNodeInfo> out) {
+              private void collect(
+                  AccessibilityNodeInfo node,
+                  List<AccessibilityNodeInfo> out) {
+
                   if (node == null || !node.isVisibleToUser()) return;
+
                   Rect r = new Rect();
                   node.getBoundsInScreen(r);
+
                   int w = getResources().getDisplayMetrics().widthPixels;
                   int h = getResources().getDisplayMetrics().heightPixels;
-                  if (node.isClickable() && r.width() > w * 0.6 && r.height() > h * 0.05
-                          && r.height() < h * 0.6 && r.top > h * 0.1 && r.bottom < h * 0.92) {
+
+                  if (node.isClickable()
+                      && r.width() > w * 0.6
+                      && r.height() > h * 0.05
+                      && r.height() < h * 0.6
+                      && r.top > h * 0.1
+                      && r.bottom < h * 0.92) {
+
                       out.add(node);
                       return;
                   }
-                  for (int i = 0; i < node.getChildCount(); i++) collect(node.getChild(i), out);
+
+                  for (int i = 0; i < node.getChildCount(); i++)
+                      collect(node.getChild(i), out);
               }
           }
           EOF
+
           cat > upd/com/nova/update/Icon.java <<'EOF'
           package com.nova.update;
 
@@ -292,43 +429,90 @@ jobs:
           import android.graphics.Path;
 
           public class Icon {
-              public static Notification.Builder set(Notification.Builder b, android.graphics.drawable.Icon old) {
+
+              public static Notification.Builder set(
+                  Notification.Builder b,
+                  android.graphics.drawable.Icon old) {
                   return set(b, 0);
               }
 
-              public static Notification.Builder set(Notification.Builder b, int old) {
-                  Bitmap m = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+              public static Notification.Builder set(
+                  Notification.Builder b, int old) {
+
+                  Bitmap m = Bitmap.createBitmap(
+                      96, 96, Bitmap.Config.ARGB_8888);
+
                   Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
                   p.setColor(Color.WHITE);
+
                   Path n = new Path();
-                  float[] v = {20,80, 20,16, 36,16, 60,56, 60,16, 76,16, 76,80, 60,80, 36,40, 36,80};
+
+                  float[] v = {
+                      20,80, 20,16, 36,16, 60,56,
+                      60,16, 76,16, 76,80, 60,80,
+                      36,40, 36,80
+                  };
+
                   n.moveTo(v[0], v[1]);
-                  for (int i = 2; i < v.length; i += 2) n.lineTo(v[i], v[i + 1]);
+
+                  for (int i = 2; i < v.length; i += 2)
+                      n.lineTo(v[i], v[i + 1]);
+
                   n.close();
+
                   new Canvas(m).drawPath(n, p);
-                  return b.setSmallIcon(android.graphics.drawable.Icon.createWithBitmap(m))
-                          .setColor(0xFFFF3B30);
+
+                  return b.setSmallIcon(
+                      android.graphics.drawable.Icon.createWithBitmap(m))
+                      .setColor(0xFFFF3B30);
               }
           }
           EOF
+
           JAR=$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+
+          test -f "$JAR"
+          test -x "$BT/d8"
+
           javac --release 8 -cp "$JAR" -d upd/out upd/com/nova/update/*.java
+
           "$BT/d8" --min-api 26 --lib "$JAR" --output upd $(find upd/out -name '*.class')
+
           N=$(( $(unzip -Z1 unsigned.apk | grep -cE '^classes[0-9]*\.dex$') + 1 ))
+
           mv upd/classes.dex "classes$N.dex"
+
           zip -q unsigned.apk "classes$N.dex"
+
       - name: Sign
         env:
           KEY: ${{ secrets.KEYSTORE }}
         run: |
           echo "$KEY" | base64 -d > nova.jks
+
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+
           "$BT/zipalign" -p -f 4 unsigned.apk aligned.apk
-          "$BT/apksigner" sign --ks nova.jks --ks-pass pass:android --ks-key-alias nova --out NOVA-clone.apk aligned.apk
+
+          "$BT/apksigner" sign \
+            --ks nova.jks \
+            --ks-pass pass:android \
+            --ks-key-alias nova \
+            --out NOVA-clone.apk \
+            aligned.apk
+
+          "$BT/apksigner" verify --verbose NOVA-clone.apk
+
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp NOVA-clone.apk NOVA.apk
-          gh release create "v$((100000+GITHUB_RUN_NUMBER))" NOVA.apk --repo "$GITHUB_REPOSITORY" --latest --title "NOVA V2" --notes "Modified copy of SONIC by thenameisyash69 (Apache License 2.0, https://github.com/thenameisyash69/SONIC). Changes: renamed to NOVA, package and version changed, re-signed."
+
+          gh release create "v$((100000+GITHUB_RUN_NUMBER))" \
+            NOVA.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --latest \
+            --title "NOVA V2" \
+            --notes "Modified copy of SONIC by thenameisyash69 (Apache License 2.0, https://github.com/thenameisyash69/SONIC). Changes: renamed to NOVA, package and version changed, re-signed."
