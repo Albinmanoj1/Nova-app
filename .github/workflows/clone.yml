@@ -21,13 +21,95 @@ jobs:
           find src/res -path '*/values*' \( -name strings.xml -o -name arrays.xml -o -name plurals.xml \) -print0 | xargs -0 sed -i -E 's/(^|[^A-Za-z0-9_./])(SONIC|Sonic)\b/\1NOVA/g'
           sed -i -E 's/(android:label="[^"@]*)\b(SONIC|Sonic)\b/\1NOVA/g' src/AndroidManifest.xml
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ { s/\bSONIC\b|\bSonic\b/NOVA/g; s/wake up sonic/wake up nova/g }'
+          # teach the AI prompts Manglish
+          find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string.*You are NOVA/ s#(You are NOVA[^.]*\.)#\1 The user often speaks Manglish (Malayalam mixed with English). Understand it as commands: thurakku or open cheyyu = open; vilikku = call; vekku = play; nirthu = pause or stop; adutha = next; koottu = increase; kurakku = decrease; kathikku = turn on; keduthu or off aakku = turn off; thazhott = scroll down; mukalilott = scroll up; thirichu po = go back; ayakku = send; edukku = take; ethra = how much. Example: amma ye vilikku means call amma. Reply in the language the user speaks.#'
+          grep -rq 'understand it as commands\|Understand it as commands' src/smali*
           # same package as NOVA and a higher version, so it installs as an update
           sed -i -E 's/package="com\.project\.sonic"/package="com.nova.assistant"/; s/(authorities|targetPackage)="com\.project\.sonic/\1="com.nova.assistant/g; s/com\.project\.sonic\.DYNAMIC/com.nova.assistant.DYNAMIC/g' src/AndroidManifest.xml
           find src/res -name '*.xml' -print0 | xargs -0 sed -i 's/targetPackage="com\.project\.sonic"/targetPackage="com.nova.assistant"/g'
           find src -path '*/smali*' -name '*.smali' -print0 | xargs -0 sed -i -E '/const-string/ s/"com\.project\.sonic"/"com.nova.assistant"/'
           sed -i -E "s/(versionCode:).*/\1 $((100000+GITHUB_RUN_NUMBER))/" src/apktool.yml
           grep -q "versionCode: 1000" src/apktool.yml
+          sed -i 's#</application>#<provider android:name="com.nova.update.Boot" android:authorities="com.nova.assistant.update" android:exported="false"/></application>#' src/AndroidManifest.xml
           java -jar apktool.jar b src -o unsigned.apk
+      - name: Add update button
+        run: |
+          mkdir -p upd/com/nova/update upd/out
+          cat > upd/com/nova/update/Boot.java <<'EOF'
+          package com.nova.update;
+
+          import android.app.*;
+          import android.content.*;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import java.net.*;
+          import java.util.Scanner;
+          import org.json.JSONObject;
+
+          public class Boot extends ContentProvider implements Application.ActivityLifecycleCallbacks {
+              private boolean checked;
+
+              public boolean onCreate() {
+                  ((Application) getContext().getApplicationContext()).registerActivityLifecycleCallbacks(this);
+                  return true;
+              }
+
+              public void onActivityResumed(final Activity a) {
+                  if (checked || !a.getClass().getName().endsWith("MainActivity")) return;
+                  checked = true;
+                  new Thread(new Runnable() {
+                      public void run() {
+                          try {
+                              URL u = new URL("https://api.github.com/repos/Albinmanoj1/Nova-app/releases/latest");
+                              HttpURLConnection c = (HttpURLConnection) u.openConnection();
+                              JSONObject j = new JSONObject(new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next());
+                              long newest = Long.parseLong(j.getString("tag_name").substring(1));
+                              long mine = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionCode;
+                              if (newest <= mine) return;
+                              final String url = j.getJSONArray("assets").getJSONObject(0).getString("browser_download_url");
+                              a.runOnUiThread(new Runnable() {
+                                  public void run() {
+                                      if (a.isFinishing()) return;
+                                      new AlertDialog.Builder(a)
+                                          .setTitle("Update available")
+                                          .setMessage("A new NOVA build is ready.")
+                                          .setPositiveButton("Update", new DialogInterface.OnClickListener() {
+                                              public void onClick(DialogInterface d, int w) {
+                                                  a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                                              }
+                                          })
+                                          .setNegativeButton("Later", null)
+                                          .show();
+                                  }
+                              });
+                          } catch (Exception e) {
+                              checked = false;
+                          }
+                      }
+                  }).start();
+              }
+
+              public void onActivityCreated(Activity a, Bundle b) {}
+              public void onActivityStarted(Activity a) {}
+              public void onActivityPaused(Activity a) {}
+              public void onActivityStopped(Activity a) {}
+              public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+              public void onActivityDestroyed(Activity a) {}
+              public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
+              public String getType(Uri u) { return null; }
+              public Uri insert(Uri u, ContentValues v) { return null; }
+              public int delete(Uri u, String s, String[] a) { return 0; }
+              public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+          }
+          EOF
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          javac --release 8 -cp "$JAR" -d upd/out upd/com/nova/update/Boot.java
+          "$BT/d8" --min-api 26 --lib "$JAR" --output upd $(find upd/out -name '*.class')
+          N=$(( $(unzip -Z1 unsigned.apk | grep -cE '^classes[0-9]*\.dex$') + 1 ))
+          mv upd/classes.dex "classes$N.dex"
+          zip -q unsigned.apk "classes$N.dex"
       - name: Sign
         env:
           KEY: ${{ secrets.KEYSTORE }}
