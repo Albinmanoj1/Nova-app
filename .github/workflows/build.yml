@@ -306,6 +306,173 @@ jobs:
           sub('build.gradle.kts', 'minSdk = 26', 'minSdk = 26\n        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }')
           sub('build.gradle.kts', 'dependencies {', 'dependencies {\n    implementation(files("libs/sherpa.aar"))')
           PY
+      - name: New setup pages
+        run: |
+          D=NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant
+          cat > $D/NovaSetup.kt <<'KT'
+          package com.nova.assistant
+
+          import android.Manifest
+          import android.os.Build
+          import android.os.Handler
+          import android.os.Looper
+          import androidx.activity.compose.BackHandler
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.input.PasswordVisualTransformation
+          import androidx.compose.ui.text.style.TextAlign
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import org.json.JSONObject
+
+          private val Cyan = Color(0xFF00E5FF)
+          private val Dim = Color(0xFF8A93A6)
+          private val Night = Color(0xFF05070C)
+
+          private fun flashModels(key: String): List<String> {
+              val q = Request.Builder().url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200")
+                  .header("x-goog-api-key", key).build()
+              OkHttpClient().newCall(q).execute().use { r ->
+                  if (!r.isSuccessful) error("Google says ${r.code}")
+                  val a = JSONObject(r.body?.string().orEmpty()).getJSONArray("models")
+                  val skip = listOf("live", "image", "tts", "audio", "embedding", "thinking")
+                  return (0 until a.length()).map { a.getJSONObject(it) }
+                      .filter { it.optJSONArray("supportedGenerationMethods")?.toString()?.contains("generateContent") == true }
+                      .map { it.optString("name").removePrefix("models/") }
+                      .filter { n -> "flash" in n && skip.none { it in n } }.sortedDescending().take(5)
+              }
+          }
+
+          @Composable
+          private fun Title(t: String, sub: String) {
+              Text(t, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+              Text(sub, color = Dim, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp, bottom = 20.dp))
+          }
+
+          @Composable
+          fun NovaSetup(done: () -> Unit) {
+              val c = LocalContext.current
+              var step by remember { mutableStateOf(0) }
+              var user by remember { mutableStateOf(Prefs.s(c, "user", "")) }
+              var key by remember { mutableStateOf("") }
+              var msg by remember { mutableStateOf("") }
+              var models by remember { mutableStateOf(listOf<String>()) }
+              var model by remember { mutableStateOf(Prefs.s(c, K.MODEL)) }
+              val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+              BackHandler(step > 0) { step-- }
+
+              Column(Modifier.fillMaxSize().background(Night).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                  Text("NOVA SETUP", color = Cyan, letterSpacing = 4.sp, fontWeight = FontWeight.Bold)
+                  Box(Modifier.fillMaxWidth().padding(top = 14.dp).height(4.dp).background(Color(0xFF121722))) {
+                      Box(Modifier.fillMaxWidth((step + 1) / 7f).fillMaxHeight().background(Cyan))
+                  }
+                  Text("Step ${step + 1} of 7", color = Dim, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+                  Column(Modifier.weight(1f).fillMaxWidth()
+                      .border(1.dp, Color(0xFF2A3344), RoundedCornerShape(32.dp))
+                      .verticalScroll(rememberScrollState()).padding(22.dp),
+                      horizontalAlignment = Alignment.CenterHorizontally) {
+                      when (step) {
+                          0 -> {
+                              Spacer(Modifier.height(40.dp))
+                              GlowOrb(on = true, diameter = 180.dp) {}
+                              Spacer(Modifier.height(30.dp))
+                              Title("Meet NOVA", "Your voice assistant with phone control and Google Gemini.")
+                          }
+                          1 -> {
+                              Title("ABOUT YOU", "What should NOVA know you as?")
+                              OutlinedTextField(user, { user = it.take(20); Prefs.putS(c, "user", user) },
+                                  Modifier.fillMaxWidth(), label = { Text("Your name") }, singleLine = true)
+                          }
+                          2 -> {
+                              Title("ASSISTANT", "Choose name, voice and style.")
+                              VoiceAndOrb(c)
+                          }
+                          3 -> {
+                              Title("AI MODEL", "Enter your Gemini API key, then pick a model.")
+                              OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
+                                  label = { Text("Gemini API key") }, visualTransformation = PasswordVisualTransformation())
+                              Spacer(Modifier.height(10.dp))
+                              NovaButton("LOAD MODELS", Modifier.fillMaxWidth()) {
+                                  val k = key.trim().ifBlank { Prefs.s(c, K.API_KEY) }
+                                  if (k.isBlank()) msg = "Paste your key first." else {
+                                      msg = "Loading..."
+                                      val main = Handler(Looper.getMainLooper())
+                                      Thread {
+                                          try {
+                                              val list = flashModels(k)
+                                              main.post {
+                                                  models = list
+                                                  if (list.isEmpty()) msg = "No Flash model found." else {
+                                                      if (model !in list) model = list[0]
+                                                      Prefs.putS(c, K.API_KEY, k)
+                                                      Prefs.putS(c, K.MODEL, model)
+                                                      Prefs.putB(c, K.CLOUD, true)
+                                                      msg = "Key saved."
+                                                  }
+                                              }
+                                          } catch (e: Exception) {
+                                              main.post { msg = "Couldn't connect: ${e.message}" }
+                                          }
+                                      }.start()
+                                  }
+                              }
+                              Text(msg, color = Dim, modifier = Modifier.padding(8.dp))
+                              models.forEach { m ->
+                                  Text((if (m == model) "\u2713  " else "") + m,
+                                      Modifier.fillMaxWidth().padding(vertical = 5.dp)
+                                          .border(1.dp, if (m == model) Cyan else Color(0xFF2A3344), RoundedCornerShape(18.dp))
+                                          .clickable { model = m; Prefs.putS(c, K.MODEL, m) }.padding(16.dp),
+                                      color = if (m == model) Cyan else Color.White)
+                              }
+                          }
+                          4 -> {
+                              Title("CONVERSATION", "Mode and language.")
+                              ModeRow(c)
+                              LangRow(c)
+                          }
+                          5 -> {
+                              Title("DEVICE CAPABILITIES", "Microphone: voice commands\nCamera: photos and torch\nContacts and phone: calling\nAccessibility: screen control")
+                              NovaButton("ALLOW PERMISSIONS", Modifier.fillMaxWidth()) {
+                                  val l = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS,
+                                      Manifest.permission.CALL_PHONE, Manifest.permission.CAMERA)
+                                  if (Build.VERSION.SDK_INT >= 33) l.add(Manifest.permission.POST_NOTIFICATIONS)
+                                  if (Build.VERSION.SDK_INT >= 31) l.add(Manifest.permission.BLUETOOTH_CONNECT)
+                                  ask.launch(l.toTypedArray())
+                              }
+                              Text("You can turn on screen control later in Settings.", color = Dim, modifier = Modifier.padding(12.dp))
+                          }
+                          else -> {
+                              Spacer(Modifier.height(40.dp))
+                              GlowOrb(on = true, diameter = 180.dp) {}
+                              Spacer(Modifier.height(30.dp))
+                              Title("NOVA is Ready", "Tap Launch to start.")
+                          }
+                      }
+                  }
+                  Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                      if (step > 0) TextButton(onClick = { step-- }) { Text("Back", color = Dim) }
+                      Spacer(Modifier.weight(1f))
+                      NovaButton(if (step == 6) "LAUNCH NOVA" else "CONTINUE", Modifier.width(190.dp)) {
+                          if (step == 6) done() else step++
+                      }
+                  }
+              }
+          }
+          KT
+          sed -i '/fun Onboard/!s/\bOnboard\b {/NovaSetup {/' $D/MainActivity.kt
+          grep -q 'NovaSetup {' $D/MainActivity.kt
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
