@@ -1485,6 +1485,61 @@ jobs:
           }
           ''')
           edit('Live.kt','call list items. For any question','call list items. When the user says search on YouTube or Spotify, or wants options to " +\n            "choose from, call phone_action with \'search NAME on youtube\' (or spotify), read every numbered " +\n            "result and ask which number. When they answer, call phone_action with \'play number N\'. " +\n            "For any question')
+          # several YouTube apps: ask which one, then open it by number
+          edit('Actions.kt','        val hit = apps.firstOrNull { norm(it.first) == n }\n','        if (n == "youtube") {\n            val tubes = apps.filter {\n                val name = norm(it.first)\n                (name.contains("youtube") && listOf("music", "studio", "kids").none { w -> name.contains(w) }) ||\n                    it.second.endsWith(".youtube")\n            }.distinctBy { it.second }\n            if (tubes.size > 1) return AppChoice.ask(tubes)\n        }\n        val hit = apps.firstOrNull { norm(it.first) == n }\n')
+          edit('Actions.kt','        "battery" -> battery(c)\n','        "battery" -> battery(c)\n        "pick_app" -> AppChoice.open(c, a.optInt("n"))\n')
+          s=open(d+'Actions.kt',encoding='utf-8').read()
+          start=s.index('    private fun youtube(c: Context, q: String)')
+          end=s.index('\n    }\n',start)
+          s=s[:start]+s[start:end].replace('.setPackage("com.google.android.youtube")','.setPackage(AppChoice.youtube(c))')+s[end:]
+          open(d+'Actions.kt','w',encoding='utf-8').write(s)
+          edit('Results.kt','i.setPackage("com.google.android.youtube")','i.setPackage(AppChoice.youtube(c))')
+          edit('Results.kt','        if (items.isEmpty()) return null\n        val n = Ask.number(t) ?: return null\n','        val n = Ask.number(t) ?: return null\n        if (AppChoice.waiting()) return "pick_app" to JSONObject().put("n", n)\n        if (items.isEmpty()) return null\n')
+          edit('Results.kt','        items = emptyList()\n        app = where\n','        items = emptyList()\n        AppChoice.clear()\n        app = where\n')
+          edit('Brain.kt','val speak = if (action in','val speak = if ((action == "open_app" && AppChoice.waiting()) || action in')
+          edit('Live.kt','For any question about the date','When a tool result lists several apps with numbers, read them all and ask which one; then call " +\n            "phone_action with \'play number N\'. For any question about the date')
+          open(d+'AppChoice.kt','w',encoding='utf-8').write("""package com.nova.assistant
+
+          import android.content.Context
+          import android.content.Intent
+
+          /** Remembers the list of apps NOVA asked about, and which YouTube the user picked. */
+          object AppChoice {
+              private var apps = listOf<Pair<String, String>>()
+
+              fun waiting() = apps.isNotEmpty()
+
+              fun clear() {
+                  apps = emptyList()
+              }
+
+              fun ask(found: List<Pair<String, String>>): String {
+                  apps = found.take(8)
+                  val names = apps.mapIndexed { i, a ->
+                      val twin = apps.count { it.first == a.first } > 1
+                      val label = if (twin) a.first + " (" + a.second.split(".").takeLast(3).joinToString(" ") + ")" else a.first
+                      "" + (i + 1) + ": " + label + "."
+                  }
+                  return "You have " + apps.size + " YouTube apps. " + names.joinToString(" ") + " Which number?"
+              }
+
+              fun open(c: Context, n: Int): String {
+                  val pick = apps.getOrNull(n - 1) ?: return "There is no number $n."
+                  val i: Intent = c.packageManager.getLaunchIntentForPackage(pick.second) ?: return "I can't open ${pick.first}."
+                  return try {
+                      c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      Prefs.putS(c, "youtube_pkg", pick.second)
+                      apps = emptyList()
+                      "Opening number $n, ${pick.first}."
+                  } catch (e: Exception) {
+                      "I can't open ${pick.first}."
+                  }
+              }
+
+              /** The YouTube used last, for searching and playing. */
+              fun youtube(c: Context) = Prefs.s(c, "youtube_pkg", "com.google.android.youtube")
+          }
+          """)
           PY
       - name: Set app icon
         run: |
