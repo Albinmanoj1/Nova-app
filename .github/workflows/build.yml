@@ -1540,6 +1540,62 @@ jobs:
               fun youtube(c: Context) = Prefs.s(c, "youtube_pkg", "com.google.android.youtube")
           }
           """)
+          # voice lock: compare speech only (no silence), keep every sample, show the score
+          s=open(d+'VoiceLock.kt',encoding='utf-8').read()
+          a=s.index('    fun matches(c: Context, pcm: ByteArray): Boolean {')
+          b=s.index('    @SuppressLint("MissingPermission")\n    fun enroll', a)
+          s=s[:a]+"""    /** Cuts out the silences, which otherwise make the same voice look different. */
+              fun speech(pcm: ByteArray): ByteArray {
+                  val frames = (0 until pcm.size / 640).map { pcm.copyOfRange(it * 640, (it + 1) * 640) }
+                  val loud = frames.map { level(it) }
+                  val cut = maxOf(150.0, (loud.maxOrNull() ?: 0.0) * 0.08)
+                  val keep = frames.filterIndexed { i, _ -> loud[i] > cut }
+                  val out = ByteArray(keep.size * 640)
+                  keep.forEachIndexed { i, f -> f.copyInto(out, i * 640) }
+                  return out
+              }
+
+              fun need(c: Context) = Prefs.s(c, "voice_strict2", "0.4").toFloat()
+
+              /** 0..1, how much this sounds like the best of the saved samples. */
+              fun score(c: Context, pcm: ByteArray): Float {
+                  val a = embed(c, speech(pcm)) ?: return 0f
+                  return Prefs.s(c, "voiceprint").split(";").maxOf { saved ->
+                      val b = saved.split(",").mapNotNull { it.toFloatOrNull() }
+                      if (a.size != b.size) return@maxOf 0f
+                      var dot = 0f; var x = 0f; var y = 0f
+                      for (i in a.indices) { dot += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i] }
+                      dot / (sqrt(x * y) + 1e-6f)
+                  }
+              }
+
+          """+s[b:]
+          open(d+'VoiceLock.kt','w',encoding='utf-8').write(s)
+          edit('VoiceLock.kt','all.add(embed(c, pcm) ?: run','val said = speech(pcm)\n                    if (said.size < 48000) { say("Keep talking for the full 5 seconds. Try again."); return@Thread }\n                    all.add(embed(c, said) ?: run')
+          s=open(d+'VoiceLock.kt',encoding='utf-8').read()
+          a=s.index('                val avg = FloatArray(all[0].size)')
+          b=s.index('say("Voice saved.', a)
+          s=s[:a]+'                val avg = FloatArray(all[0].size) { i -> all.sumOf { it[i].toDouble() }.toFloat() / all.size }\n                Prefs.putS(c, "voiceprint", (all + listOf(avg)).joinToString(";") { it.joinToString(",") })\n                '+s[b:]
+          open(d+'VoiceLock.kt','w',encoding='utf-8').write(s)
+          edit('VoiceLock.kt','"voice_strict", "0.5", listOf("0.4" to "Low", "0.5" to "Medium", "0.6" to "High"))','"voice_strict2", "0.4", listOf("0.3" to "Low", "0.4" to "Medium", "0.5" to "High"))')
+          edit('Live.kt','                var floor = 200.0\n','                var floor = 200.0\n                var verified = 0L\n')
+          s=open(d+'Live.kt',encoding='utf-8').read()
+          a=s.index('                    if (voiced >= 5 && VoiceLock.matches(c, all)) {')
+          b=s.index('                    utt.clear(); voiced = 0; quiet = 0', a)
+          s=s[:a]+"""                    if (voiced >= 3) {
+                                  val score = VoiceLock.score(c, all)
+                                  // short words are hard to judge: be a little easier just after a match
+                                  val easy = voiced < 12 && System.currentTimeMillis() - verified < 30000
+                                  val need = VoiceLock.need(c) - if (easy) 0.1f else 0f
+                                  if (score >= need) {
+                                      verified = System.currentTimeMillis()
+                                      NovaState.status = "Live: speak now"
+                                      utt.forEach { send(it, it.size) }
+                                      repeat(15) { send(ByteArray(3200), 3200) }
+                                  } else NovaState.status = "Voice not recognised (" + (score * 100).toInt() + ", need " + (need * 100).toInt() + ")"
+                              }
+          """+s[b:]
+          open(d+'Live.kt','w',encoding='utf-8').write(s)
           PY
       - name: Set app icon
         run: |
