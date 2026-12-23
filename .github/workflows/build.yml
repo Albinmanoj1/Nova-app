@@ -1638,4 +1638,34 @@ jobs:
                   <inset android:drawable="@drawable/nova_logo" android:inset="14%" />
               </foreground>
           </adaptive-icon>
-        
+          XML
+          M=NOVA-GITHUB-FIXED/app/src/main/AndroidManifest.xml
+          sed -i 's|android:icon="[^"]*"|android:icon="@mipmap/nova_icon"|; s|android:roundIcon="[^"]*"|android:roundIcon="@mipmap/nova_icon"|' $M
+          grep -q '@mipmap/nova_icon' $M || sed -i 's|<application|<application android:icon="@mipmap/nova_icon"|' $M
+      - name: Find signing key
+        run: |
+          KS=$(find . -maxdepth 3 -type f \( -name '*.keystore' -o -name '*.jks' -o -name '*.p12' \) | head -n 1)
+          if [ -z "$KS" ]; then
+            echo "Signing keystore not found. Stopping so that a different key is not used."
+            ls -la
+            exit 1
+          fi
+          echo "KEYSTORE_FILE=$(realpath "$KS")" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build APK
+        run: |
+          cd NOVA-GITHUB-FIXED
+          sed -i "s|versionName = \"1.0\"|versionName = \"$GITHUB_RUN_NUMBER.0\"|" app/build.gradle.kts
+          gradle assembleDebug --no-daemon
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk "NOVA-v$GITHUB_RUN_NUMBER.apk"
+          gh release create "v$((200000 + GITHUB_RUN_NUMBER))" "NOVA-v$GITHUB_RUN_NUMBER.apk" --title "NOVA v$GITHUB_RUN_NUMBER" --notes "NOVA build $GITHUB_RUN_NUMBER" --latest
