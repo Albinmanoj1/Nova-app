@@ -870,6 +870,13 @@ jobs:
                           WakeWordField(c)
           ''')
 
+          # opening the app: wait for the wake word, no tap needed
+          edit(S,'        if (Live.ready(this)) {\n','        if (intent?.getBooleanExtra("sleep", false) == true && !NovaState.listening) {\n            NovaState.listening = true\n            sleep()\n            return START_NOT_STICKY\n        }\n        if (Live.ready(this)) {\n')
+          s=open(d+'MainActivity.kt',encoding='utf-8').read()
+          s,n=re.subn(r'if \(Prefs\.b\(c, "listen_open"\) && !NovaState\.listening &&(.*?)\) ListenService\.start\(c\)', r'if (!NovaState.listening &&\1) ContextCompat.startForegroundService(c, Intent(c, ListenService::class.java).putExtra("sleep", true))', s, flags=re.S)
+          assert n==1
+          open(d+'MainActivity.kt','w',encoding='utf-8').write(s)
+          edit('Looks.kt','PrefSwitch(c, "listen_open", "Listen when the app opens", "Starts listening as soon as you open the app")','')
           open(d+'WakeWord.kt','w',encoding='utf-8').write("""package com.nova.assistant
 
           import android.annotation.SuppressLint
@@ -885,9 +892,14 @@ jobs:
 
               companion object {
                   fun word(c: Context): String {
-                      val w = Prefs.s(c, "wake_word", "hey nova").lowercase().trim().replace(Regex(" +"), " ")
-                      return if (w.count { it in 'a'..'z' } >= 4 && w.all { it in 'a'..'z' || it == ' ' }) w else "hey nova"
+                      val w = Prefs.s(c, "wake_word2", "wake up nova").lowercase().trim().replace(Regex(" +"), " ")
+                      return if (w.count { it in 'a'..'z' } >= 4 && w.all { it in 'a'..'z' || it == ' ' }) w else "wake up nova"
                   }
+              }
+
+              private fun variants(w: String): List<String> {
+                  val p = w.split(" ")
+                  return listOf(w, p.takeLast(2).joinToString(" "), p.last()).filter { it == w || it.length >= 4 }.distinct()
               }
 
               // splits the typed word into the sound pieces the model knows
@@ -933,9 +945,9 @@ jobs:
                               tokens = "kws/tokens.txt")
                           val k = KeywordSpotter(c.applicationContext.assets, KeywordSpotterConfig(
                               featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
-                              modelConfig = model, keywordsFile = "kws/none.txt", keywordsScore = 3.0f, keywordsThreshold = 0.08f))
+                              modelConfig = model, keywordsFile = "kws/none.txt", keywordsScore = 3.0f, keywordsThreshold = 0.05f))
                           spotter = k
-                          val stream = k.createStream(tokens(word(c)))
+                          val stream = k.createStream(variants(word(c)).joinToString("/") { tokens(it) })
                           val r = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                               AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 32000)
                           mic = r
@@ -982,17 +994,17 @@ jobs:
           }
           @androidx.compose.runtime.Composable
           fun WakeWordField(c: Context) {
-              val saved = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(Prefs.s(c, "wake_word", "hey nova")) }
+              val saved = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(Prefs.s(c, "wake_word2", "wake up nova")) }
               androidx.compose.material3.OutlinedTextField(
                   value = saved.value,
                   onValueChange = { typed ->
                       val clean = typed.filter { it in 'a'..'z' || it in 'A'..'Z' || it == ' ' }.take(30)
                       saved.value = clean
-                      Prefs.putS(c, "wake_word", clean)
+                      Prefs.putS(c, "wake_word2", clean)
                   },
                   singleLine = true,
                   label = { androidx.compose.material3.Text("Wake word (sleeps after 15s)") },
-                  supportingText = { androidx.compose.material3.Text("English letters, 4 or more. Empty = hey nova.") },
+                  supportingText = { androidx.compose.material3.Text("English letters, 4 or more. Empty = wake up nova.") },
                   textStyle = androidx.compose.ui.text.TextStyle(color = androidx.compose.ui.graphics.Color.White)
               )
           }
