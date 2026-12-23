@@ -1642,15 +1642,19 @@ jobs:
           M=NOVA-GITHUB-FIXED/app/src/main/AndroidManifest.xml
           sed -i 's|android:icon="[^"]*"|android:icon="@mipmap/nova_icon"|; s|android:roundIcon="[^"]*"|android:roundIcon="@mipmap/nova_icon"|' $M
           grep -q '@mipmap/nova_icon' $M || sed -i 's|<application|<application android:icon="@mipmap/nova_icon"|' $M
-      - name: Find signing key
+      - name: Home background image
         run: |
-          KS=$(find . -maxdepth 3 -type f \( -name '*.keystore' -o -name '*.jks' -o -name '*.p12' \) | head -n 1)
-          if [ -z "$KS" ]; then
-            echo "Signing keystore not found. Stopping so that a different key is not used."
-            ls -la
-            exit 1
-          fi
-          echo "KEYSTORE_FILE=$(realpath "$KS")" >> "$GITHUB_ENV"
+          F=NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/MainActivity.kt
+          sed -i '/var tab by remember { mutableStateOf(0) }/{n;s|Column(Modifier.fillMaxSize()) {|Column(Modifier.fillMaxSize().then(if (tab == 0) Modifier.paint(androidx.compose.ui.res.painterResource(R.drawable.nova_logo), contentScale = androidx.compose.ui.layout.ContentScale.Fit, alpha = 0.18f) else Modifier)) {|}' $F
+          sed -i '0,/^import /s//import androidx.compose.ui.draw.paint\nimport /' $F
+          grep -q 'R.drawable.nova_logo' $F || { echo "Background not added"; exit 1; }
+      - name: Restore signing key
+        env:
+          KEY: ${{ secrets.KEYSTORE }}
+        run: |
+          test -n "$KEY" || { echo "KEYSTORE secret is missing"; exit 1; }
+          echo "$KEY" | base64 -d > "$RUNNER_TEMP/nova.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/nova.jks" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
