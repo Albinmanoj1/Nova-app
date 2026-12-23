@@ -826,7 +826,7 @@ jobs:
                   if (tts == null) tts = TextToSpeech(this, this)
                   NovaState.status = sleepText()
                   waker?.stop()
-                  waker = WakeWord(this, { main.post { wake() } }) { msg -> main.post { NovaState.status = msg } }.also { it.start() }
+                  waker = WakeWord(this, { main.post { wake() } }, { v -> main.post { if (sleeping) NovaState.status = sleepText() + " · mic " + v } }) { msg -> main.post { NovaState.status = msg } }.also { it.start() }
               }
 
               private fun wake() {
@@ -880,7 +880,7 @@ jobs:
           import com.k2fsa.sherpa.onnx.*
 
           /** Offline wake word: reads the mic silently, no system beep, nothing leaves the phone. */
-          class WakeWord(private val c: Context, private val found: () -> Unit, private val failed: (String) -> Unit) {
+          class WakeWord(private val c: Context, private val found: () -> Unit, private val level: (Int) -> Unit, private val failed: (String) -> Unit) {
               @Volatile private var on = true
 
               companion object {
@@ -933,7 +933,7 @@ jobs:
                               tokens = "kws/tokens.txt")
                           val k = KeywordSpotter(c.applicationContext.assets, KeywordSpotterConfig(
                               featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
-                              modelConfig = model, keywordsFile = "kws/none.txt", keywordsScore = 2.0f, keywordsThreshold = 0.15f))
+                              modelConfig = model, keywordsFile = "kws/none.txt", keywordsScore = 3.0f, keywordsThreshold = 0.08f))
                           spotter = k
                           val stream = k.createStream(tokens(word(c)))
                           val r = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
@@ -941,10 +941,26 @@ jobs:
                           mic = r
                           r.startRecording()
                           val buf = ShortArray(1600)
+                          var peak = 0.008f
+                          var loudest = 0f
+                          var chunks = 0
                           while (on && !hit) {
                               val n = r.read(buf, 0, buf.size)
                               if (n < 0) throw IllegalStateException("mic busy")
-                              stream.acceptWaveform(FloatArray(n) { buf[it] / 32768f }, 16000)
+                              val samples = FloatArray(n) { buf[it] / 32768f }
+                              var top = 0f
+                              for (x in samples) top = maxOf(top, kotlin.math.abs(x))
+                              loudest = maxOf(loudest, top)
+                              // show how loud the mic hears, once a second
+                              if (++chunks % 10 == 0) {
+                                  level((loudest * 100).toInt())
+                                  loudest = 0f
+                              }
+                              // phone mics are quiet from a distance: boost quiet voices
+                              peak = maxOf(top, peak * 0.98f, 0.008f)
+                              val boost = (0.4f / peak).coerceIn(1f, 40f)
+                              for (i in samples.indices) samples[i] = (samples[i] * boost).coerceIn(-1f, 1f)
+                              stream.acceptWaveform(samples, 16000)
                               while (k.isReady(stream)) {
                                   k.decode(stream)
                                   if (k.getResult(stream).keyword.isNotBlank()) {
