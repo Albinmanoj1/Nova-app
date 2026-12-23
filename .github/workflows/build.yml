@@ -1596,6 +1596,14 @@ jobs:
                               }
           """+s[b:]
           open(d+'Live.kt','w',encoding='utf-8').write(s)
+          # wake only on the wake word: tighter matching, with a hard upper limit
+          edit('WakeWord.kt','keywordsScore = 3.0f, keywordsThreshold = 0.05f','keywordsScore = 2.0f, keywordsThreshold = 0.12f')
+          edit('WakeWord.kt','return listOf(w, p.takeLast(2).joinToString(" "), p.last()).filter { it == w || it.length >= 4 }.distinct()','return listOf(p.joinToString(" "))')
+          edit('WakeWord.kt','val limit = if (takes.size >= 2) WakeMatch.limit(takes) * 1.85f else 0f','val strict = Prefs.s(c, "wake_strict", "normal")\n                val factor = if (strict == "strict") 1.3f else if (strict == "loose") 1.9f else 1.6f\n                val cap = if (strict == "strict") 1.9f else if (strict == "loose") 2.9f else 2.4f\n                val limit = if (takes.size >= 2) minOf(WakeMatch.limit(takes) / 1.25f * factor, cap) else 0f\n                last = ""')
+          edit('WakeWord.kt','if (said != null && WakeMatch.matches(WakeMatch.features(said), takes, limit)) {','val heard = said?.let { WakeMatch.features(it) }\n                        if (heard != null) {\n                            val d = takes.map { WakeMatch.distance(heard, it) }.sorted()\n                            val score = (d[0] + d[1]) / 2\n                            last = if (score < 100f) " · heard " + (score * 10).toInt() + ", need " + (limit * 10).toInt() else " · other sound"\n                        }\n                        if (heard != null && WakeMatch.matches(heard, takes, limit)) {')
+          edit('WakeWord.kt','    companion object {\n','    companion object {\n        @Volatile var last = ""\n\n')
+          edit('ListenService.kt','" · mic " + v','" · mic " + v + WakeWord.last')
+          edit('WakeTrain.kt','    Text(status.value, color = Color.White)\n','    Text(status.value, color = Color.White)\n    PickRow(c, "Wake strictness", "wake_strict", "normal", listOf("strict" to "Strict", "normal" to "Normal", "loose" to "Loose"))\n')
           PY
       - name: Set app icon
         run: |
