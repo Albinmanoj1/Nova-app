@@ -758,6 +758,18 @@ jobs:
           PY
       - name: Add wake word and auto sleep
         run: |
+          curl -fL --retry 3 -o kws.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2
+          echo "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a  kws.tar.bz2" | sha256sum -c
+          tar xjf kws.tar.bz2
+          K=NOVA-GITHUB-FIXED/app/src/main/assets/kws
+          mkdir -p $K
+          cp sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx $K/encoder.onnx
+          cp sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/decoder-epoch-12-avg-2-chunk-16-left-64.onnx $K/decoder.onnx
+          cp sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx $K/joiner.onnx
+          cp sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/tokens.txt $K/tokens.txt
+          echo "▁ Z Z Z #1.0" > $K/none.txt
+          pip install -q --break-system-packages sentencepiece==0.2.3
+          python3 -c "import sentencepiece as s; m=s.SentencePieceProcessor(model_file='sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/bpe.model'); open('$K/vocab.tsv','w',encoding='utf-8').write(''.join(m.id_to_piece(i)+chr(9)+str(m.get_score(i))+chr(10) for i in range(m.get_piece_size()) if not m.is_control(i) and not m.is_unknown(i)))"
           python3 - <<'PY'
           import re
           d='NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/'
@@ -799,41 +811,38 @@ jobs:
                   live = Live(this, { main.post { sleep() } }) { main.post { stopSelf() } }.also { it.start() }
               }
 
-              private fun sleepText() = "Sleeping… say \\"" + Prefs.s(this, "wake_word", "wake up nova") + "\\""
+              private fun sleepText() = "Sleeping… say \\"" + WakeWord.word(this) + "\\""
+
+              private var waker: WakeWord? = null
+              private var waking = false
 
               private fun sleep() {
                   live?.stop()
                   live = null
+                  rec?.destroy()
+                  rec = null
                   sleeping = true
                   running = true
+                  if (tts == null) tts = TextToSpeech(this, this)
                   NovaState.status = sleepText()
-                  main.postDelayed({ startRec() }, 500)
+                  waker?.stop()
+                  waker = WakeWord(this, { main.post { wake() } }) { msg -> main.post { NovaState.status = msg } }.also { it.start() }
               }
 
               private fun wake() {
+                  if (!sleeping) return
                   sleeping = false
-                  lastHeard = android.os.SystemClock.elapsedRealtime()
-                  rec?.destroy()
-                  rec = null
-                  if (Live.ready(this)) startLive() else {
-                      NovaState.reply = "Yes?"
-                      if (tts == null) tts = TextToSpeech(this, this)
-                      speak("Yes?")
-                  }
+                  waking = true
+                  waker = null
+                  NovaState.reply = "Yes, tell me."
+                  speak("Yes, tell me.")
               }
 
               private fun idleTooLong() = !sleeping && android.os.SystemClock.elapsedRealtime() - lastHeard > 15000
 
               private fun startFg() {''')
-          edit(S,'NovaState.status = "Listening…"','NovaState.status = if (sleeping) sleepText() else "Listening…"')
-          edit(S,'        // Any of the recognizer\'s guesses may be the scroll command.\n','''        if (sleeping) {
-                      val w = Prefs.s(this, "wake_word", "wake up nova")
-                      if (all?.any { it.lowercase().contains(w) || it.contains("നോവ") } == true) wake()
-                      else main.postDelayed({ startRec() }, 200)
-                      return
-                  }
-                  // Any of the recognizer's guesses may be the scroll command.
-          ''')
+          edit(S,'NovaState.status = "Listening…"','NovaState.status = "Listening…"')
+          edit(S,'        if (!running) return\n','        if (!running || sleeping || waking) return\n')
           edit(S,'        if (text.isNullOrBlank()) {\n            main.postDelayed','''        if (text.isNullOrBlank()) {
                       if (idleTooLong()) { sleep(); return }
                       main.postDelayed''')
@@ -842,11 +851,136 @@ jobs:
           # the 15s count restarts after NOVA finishes replying
           edit(S,'if (Prefs.b(this, K.CONTINUOUS, true)) startRec() else stopSelf()',
                  '''lastHeard = android.os.SystemClock.elapsedRealtime()
+                  if (waking) {
+                      waking = false
+                      if (Live.ready(this)) startLive() else startRec()
+                      return
+                  }
                   if (Prefs.b(this, K.CONTINUOUS, true)) startRec() else stopSelf()''')
 
+          edit(S,'        if (!ttsReady) return\n','        if (!ttsReady) {\n            if (waking) main.post { next() }\n            return\n        }\n')
+          # speak the wake reply if the voice engine finishes loading late
+          edit(S,'        tts?.setPitch(if (Prefs.b(this, K.MALE)) 0.8f else 1.2f)\n','        tts?.setPitch(if (Prefs.b(this, K.MALE)) 0.8f else 1.2f)\n        main.post { if (waking) speak("Yes, tell me.") }\n')
+          edit(S,'        live?.stop()\n        NovaState.listening = false','        waker?.stop()\n        live?.stop()\n        NovaState.listening = false')
+          edit(S,'    private fun speak(s: String) {\n        if (s.isBlank() || !ttsReady) {','''    private fun speak(s: String) {
+                  if (waking && !ttsReady) return
+                  if (s.isBlank() || !ttsReady) {''')
+
           edit('NovaSettings.kt','"Keep listening after each command", true)\n','''"Keep listening after each command", true)
-                          PickRow(c, "Wake word (sleeps after 15s)", "wake_word", "wake up nova", listOf("wake up nova" to "Wake up Nova", "hey nova" to "Hey Nova", "nova" to "Nova"))
+                          WakeWordField(c)
           ''')
+
+          open(d+'WakeWord.kt','w',encoding='utf-8').write("""package com.nova.assistant
+
+          import android.annotation.SuppressLint
+          import android.content.Context
+          import android.media.AudioFormat
+          import android.media.AudioRecord
+          import android.media.MediaRecorder
+          import com.k2fsa.sherpa.onnx.*
+
+          /** Offline wake word: reads the mic silently, no system beep, nothing leaves the phone. */
+          class WakeWord(private val c: Context, private val found: () -> Unit, private val failed: (String) -> Unit) {
+              @Volatile private var on = true
+
+              companion object {
+                  fun word(c: Context): String {
+                      val w = Prefs.s(c, "wake_word", "hey nova").lowercase().trim().replace(Regex(" +"), " ")
+                      return if (w.count { it in 'a'..'z' } >= 4 && w.all { it in 'a'..'z' || it == ' ' }) w else "hey nova"
+                  }
+              }
+
+              // splits the typed word into the sound pieces the model knows
+              private fun tokens(text: String): String {
+                  val v = c.assets.open("kws/vocab.tsv").bufferedReader().useLines { lines ->
+                      lines.associate { it.substringBefore('\t') to it.substringAfter('\t').toDouble() }
+                  }
+                  return text.uppercase().split(" ").joinToString(" ") { part ->
+                      val x = "\u2581" + part
+                      val best = DoubleArray(x.length + 1) { if (it == 0) 0.0 else -1e18 }
+                      val back = IntArray(x.length + 1)
+                      for (end in 1..x.length) for (from in 0 until end) {
+                          val score = v[x.substring(from, end)] ?: continue
+                          if (best[from] + score > best[end]) {
+                              best[end] = best[from] + score
+                              back[end] = from
+                          }
+                      }
+                      val out = ArrayList<String>()
+                      var end = x.length
+                      while (end > 0) {
+                          out.add(x.substring(back[end], end))
+                          end = back[end]
+                      }
+                      out.reversed().joinToString(" ")
+                  }
+              }
+
+              fun stop() {
+                  on = false
+              }
+
+              @SuppressLint("MissingPermission")
+              fun start() {
+                  Thread {
+                      var spotter: KeywordSpotter? = null
+                      var mic: AudioRecord? = null
+                      var hit = false
+                      try {
+                          val model = OnlineModelConfig(
+                              transducer = OnlineTransducerModelConfig(
+                                  encoder = "kws/encoder.onnx", decoder = "kws/decoder.onnx", joiner = "kws/joiner.onnx"),
+                              tokens = "kws/tokens.txt")
+                          val k = KeywordSpotter(c.applicationContext.assets, KeywordSpotterConfig(
+                              featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+                              modelConfig = model, keywordsFile = "kws/none.txt", keywordsScore = 2.0f, keywordsThreshold = 0.15f))
+                          spotter = k
+                          val stream = k.createStream(tokens(word(c)))
+                          val r = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
+                              AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 32000)
+                          mic = r
+                          r.startRecording()
+                          val buf = ShortArray(1600)
+                          while (on && !hit) {
+                              val n = r.read(buf, 0, buf.size)
+                              if (n < 0) throw IllegalStateException("mic busy")
+                              stream.acceptWaveform(FloatArray(n) { buf[it] / 32768f }, 16000)
+                              while (k.isReady(stream)) {
+                                  k.decode(stream)
+                                  if (k.getResult(stream).keyword.isNotBlank()) {
+                                      hit = true
+                                      break
+                                  }
+                              }
+                          }
+                          stream.release()
+                      } catch (e: Throwable) {
+                          if (on) failed("Wake word failed: " + e.message)
+                      } finally {
+                          mic?.release()
+                          spotter?.release()
+                      }
+                      if (hit && on) found()
+                  }.start()
+              }
+          }
+          @androidx.compose.runtime.Composable
+          fun WakeWordField(c: Context) {
+              val saved = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(Prefs.s(c, "wake_word", "hey nova")) }
+              androidx.compose.material3.OutlinedTextField(
+                  value = saved.value,
+                  onValueChange = { typed ->
+                      val clean = typed.filter { it in 'a'..'z' || it in 'A'..'Z' || it == ' ' }.take(30)
+                      saved.value = clean
+                      Prefs.putS(c, "wake_word", clean)
+                  },
+                  singleLine = true,
+                  label = { androidx.compose.material3.Text("Wake word (sleeps after 15s)") },
+                  supportingText = { androidx.compose.material3.Text("English letters, 4 or more. Empty = hey nova.") },
+                  textStyle = androidx.compose.ui.text.TextStyle(color = androidx.compose.ui.graphics.Color.White)
+              )
+          }
+          """)
           PY
       - name: Set app icon
         run: |
