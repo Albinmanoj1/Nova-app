@@ -1604,6 +1604,25 @@ jobs:
           edit('WakeWord.kt','    companion object {\n','    companion object {\n        @Volatile var last = ""\n\n')
           edit('ListenService.kt','" · mic " + v','" · mic " + v + WakeWord.last')
           edit('WakeTrain.kt','    Text(status.value, color = Color.White)\n','    Text(status.value, color = Color.White)\n    PickRow(c, "Wake strictness", "wake_strict", "normal", listOf("strict" to "Strict", "normal" to "Normal", "loose" to "Loose"))\n')
+          # the wake limit now comes from the user's own voice: wake word takes against other sentences
+          edit('WakeTrain.kt','while (on() && takes.size < 5 && chunks < 600) {','val others = listOf("Hello, how are you", "What is the time", "Open YouTube")\n            while (on() && takes.size < 8 && chunks < 1200) {')
+          edit('WakeTrain.kt','if (takes.size < 5) say("Good. Pause, then say it again (" + (takes.size + 1) + " of 5)")','if (takes.size < 5) say("Good. Pause, then say it again (" + (takes.size + 1) + " of 5)")\n                else if (takes.size < 8) say("Now say: " + others[takes.size - 5])')
+          edit('WakeTrain.kt','if (takes.size < 5) {\n                say(','if (takes.size < 8) {\n                say(')
+          edit('WakeTrain.kt','val features = takes.map { WakeMatch.features(it) }','val other = takes.drop(5).map { WakeMatch.features(it) }\n            while (takes.size > 5) takes.removeAt(takes.size - 1)\n            val features = takes.map { WakeMatch.features(it) }')
+          edit('WakeTrain.kt','say("Done. NOVA now knows your wake word.")','fun score(x: Array<FloatArray>, set: List<Array<FloatArray>>) =\n                set.map { WakeMatch.distance(x, it) }.sorted().let { (it[0] + it[1]) / 2 }\n            val mine = features.map { t -> score(t, features.filter { it !== t }) }.filter { it < 100f }.maxOrNull() ?: 3f\n            val rest = other.map { score(it, features) }.filter { it < 100f }.minOrNull() ?: (mine * 1.8f)\n            Prefs.putS(c, "wake_mine", mine.toString())\n            Prefs.putS(c, "wake_rest", rest.toString())\n            say("Done. Your wake word: " + (mine * 10).toInt() + ", other words: " + (rest * 10).toInt() +\n                if (rest > mine * 1.15f) ". Good." else ". Too close: train again in a quieter place.")')
+          edit('WakeTrain.kt','        file(c).delete()\n','        file(c).delete()\n        Prefs.putS(c, "wake_mine", "")\n        Prefs.putS(c, "wake_rest", "")\n')
+          s=open(d+'WakeWord.kt',encoding='utf-8').read()
+          a=s.index('val limit = if (takes.size >= 2)')
+          b=s.index('\n',a)
+          s=s[:a]+"""val mine = Prefs.s(c, "wake_mine", "").toFloatOrNull()
+                          val rest = Prefs.s(c, "wake_rest", "").toFloatOrNull()
+                          // between how the user's wake word scores and how other sentences score
+                          val where = if (strict == "strict") 0.3f else if (strict == "loose") 0.8f else 0.55f
+                          val limit = if (takes.size < 2) 0f
+                              else if (mine == null || rest == null) minOf(WakeMatch.limit(takes) / 1.25f * factor, cap)
+                              else if (rest > mine) mine + where * (rest - mine)
+                              else rest * 0.95f"""+s[b:]
+          open(d+'WakeWord.kt','w',encoding='utf-8').write(s)
           PY
       - name: Set app icon
         run: |
@@ -1619,36 +1638,4 @@ jobs:
                   <inset android:drawable="@drawable/nova_logo" android:inset="14%" />
               </foreground>
           </adaptive-icon>
-          XML
-          M=NOVA-GITHUB-FIXED/app/src/main/AndroidManifest.xml
-          sed -i 's|android:icon="@drawable/ic_nova"|android:icon="@mipmap/nova_icon"|; s|android:roundIcon="[^"]*"|android:roundIcon="@mipmap/nova_icon"|' $M
-          grep -q '@mipmap/nova_icon' $M || { echo "Icon not changed"; exit 1; }
-      - name: Home background image
-        run: |
-          F=NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/MainActivity.kt
-          sed -i '/var tab by remember { mutableStateOf(0) }/{n;s|Column(Modifier.fillMaxSize()) {|Column(Modifier.fillMaxSize().then(if (tab == 0) Modifier.paint(androidx.compose.ui.res.painterResource(R.drawable.nova_logo), contentScale = androidx.compose.ui.layout.ContentScale.Fit, alpha = 0.18f) else Modifier)) {|}' $F
-          sed -i '0,/^import /s//import androidx.compose.ui.draw.paint\nimport /' $F
-          grep -q 'R.drawable.nova_logo' $F || { echo "Background not added"; exit 1; }
-      - name: Restore signing key
-        env:
-          KEY: ${{ secrets.KEYSTORE }}
-        run: |
-          test -n "$KEY" || { echo "KEYSTORE secret is missing"; exit 1; }
-          echo "$KEY" | base64 -d > "$RUNNER_TEMP/nova.jks"
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - run: gradle assembleDebug --no-daemon
-        working-directory: NOVA-GITHUB-FIXED
-        env:
-          KEYSTORE_FILE: ${{ runner.temp }}/nova.jks
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk NOVA.apk
-          gh release create "v$((200000+GITHUB_RUN_NUMBER))" NOVA.apk --title "NOVA v$GITHUB_RUN_NUMBER" --notes "New build" --latest
+        
