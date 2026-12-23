@@ -677,6 +677,85 @@ jobs:
           assert '{ AiBlock(c) }' in s
           open(p+'NovaSettings.kt','w').write(s.replace('{ AiBlock(c) }','{ KeyPage() }'))
           PY
+      - name: Add ElevenLabs voice
+        run: |
+          python3 - <<'PY'
+          p='NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/'
+          def sub(f, old, new):
+              s = open(p + f).read()
+              assert old in s, old
+              open(p + f, 'w').write(s.replace(old, new, 1))
+          open(p + 'MyVoice.kt', 'w').write('''package com.nova.assistant
+
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.input.PasswordVisualTransformation
+
+          @Composable
+          fun MyVoiceUI() {
+              val c = LocalContext.current
+              var key by remember { mutableStateOf(Prefs.s(c, "el_key")) }
+              var id by remember { mutableStateOf(Prefs.s(c, "el_voice")) }
+              OutlinedTextField(key, { key = it.trim(); Prefs.putS(c, "el_key", key) }, Modifier.fillMaxWidth(),
+                  label = { Text("ElevenLabs API key") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+              OutlinedTextField(id, { id = it.trim(); Prefs.putS(c, "el_voice", id) }, Modifier.fillMaxWidth(),
+                  label = { Text("Voice ID") }, singleLine = true)
+              Text("Not used in Live mode. Clear a box to use the phone voice.", color = Color.Gray)
+          }
+          ''')
+          sub('NovaSettings.kt', r'Item("\u2641", "Language")', r'Item("\u266b", "My AI voice") { MyVoiceUI() }' + '\n            ' + r'Item("\u2641", "Language")')
+          L = 'ListenService.kt'
+          sub(L, 'NovaState.status = "Speaking…"\n', 'NovaState.status = "Speaking…"\n        if (!speakCloud(s.take(500))) speakPhone(s)\n    }\n\n    private fun speakPhone(s: String) {\n')
+          sub(L, '    private fun next() {', '''    private var player: android.media.MediaPlayer? = null
+
+              private fun speakCloud(text: String): Boolean {
+                  val key = Prefs.s(this, "el_key")
+                  val id = Prefs.s(this, "el_voice")
+                  if (key.isBlank() || id.isBlank()) return false
+                  Thread {
+                      try {
+                          val body = org.json.JSONObject().put("text", text).put("model_id", "eleven_v3").toString()
+                          val h = java.net.URL("https://api.elevenlabs.io/v1/text-to-speech/" + id).openConnection() as java.net.HttpURLConnection
+                          h.connectTimeout = 10000
+                          h.readTimeout = 30000
+                          h.requestMethod = "POST"
+                          h.doOutput = true
+                          h.setRequestProperty("xi-api-key", key)
+                          h.setRequestProperty("Content-Type", "application/json")
+                          h.outputStream.use { it.write(body.toByteArray()) }
+                          val f = java.io.File(cacheDir, "voice.mp3")
+                          h.inputStream.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+                          main.post { if (running) playVoice(f.path, text) }
+                      } catch (e: Exception) {
+                          main.post { if (running) speakPhone(text) }
+                      }
+                  }.start()
+                  return true
+              }
+
+              private fun playVoice(path: String, text: String) {
+                  try {
+                      player?.release()
+                      val v = Prefs.s(this, "volume", "1.0").toFloat()
+                      val m = android.media.MediaPlayer()
+                      player = m
+                      m.setDataSource(path)
+                      m.setVolume(v, v)
+                      m.setOnCompletionListener { next() }
+                      m.prepare()
+                      m.start()
+                  } catch (e: Exception) {
+                      speakPhone(text)
+                  }
+              }
+
+              private fun next() {''')
+          sub(L, 'override fun onDestroy() {', 'override fun onDestroy() {\n        player?.release()\n        player = null')
+          PY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
