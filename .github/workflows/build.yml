@@ -756,6 +756,98 @@ jobs:
               private fun next() {''')
           sub(L, 'override fun onDestroy() {', 'override fun onDestroy() {\n        player?.release()\n        player = null')
           PY
+      - name: Add wake word and auto sleep
+        run: |
+          python3 - <<'PY'
+          import re
+          d='NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/'
+          def edit(f,old,new):
+              s=open(d+f,encoding='utf-8').read()
+              assert s.count(old)==1, f+': '+old
+              open(d+f,'w',encoding='utf-8').write(s.replace(old,new))
+
+          L='Live.kt'
+          edit(L,'private val ended: () -> Unit)','private val idle: () -> Unit, private val ended: () -> Unit)')
+          edit(L,'                while (on) {\n','''                var active = System.currentTimeMillis()
+                          var loud = 0
+                          var floor = 200.0
+                          while (on) {
+          ''')
+          edit(L,'if (n == 0 || System.currentTimeMillis() < playUntil) continue\n','''if (n == 0) continue
+                              if (System.currentTimeMillis() < playUntil) { active = System.currentTimeMillis(); continue }
+                              // 15 seconds without speech: go to sleep
+                              val vol = VoiceLock.level(buf.copyOf(n))
+                              if (vol > maxOf(500.0, floor * 3)) loud++ else { loud = 0; floor = floor * 0.95 + vol * 0.05 }
+                              if (loud >= 3) active = System.currentTimeMillis()
+                              if (System.currentTimeMillis() - active > 15000) { idle(); break }
+          ''')
+
+          S='ListenService.kt'
+          edit(S,'    private var live: Live? = null\n','''    private var live: Live? = null
+              private var sleeping = false
+              private var lastHeard = 0L
+          ''')
+          edit(S,'if (live == null) live = Live(this) { main.post { stopSelf() } }.also { it.start() }',
+                 'if (live == null && !sleeping) startLive()')
+          edit(S,'        running = true\n        stopAfter = false\n','''        running = true
+                  sleeping = false
+                  lastHeard = android.os.SystemClock.elapsedRealtime()
+                  stopAfter = false
+          ''')
+          edit(S,'    private fun startFg() {','''    private fun startLive() {
+                  running = false
+                  live = Live(this, { main.post { sleep() } }) { main.post { stopSelf() } }.also { it.start() }
+              }
+
+              private fun sleepText() = "Sleeping… say \\"" + Prefs.s(this, "wake_word", "wake up nova") + "\\""
+
+              private fun sleep() {
+                  live?.stop()
+                  live = null
+                  sleeping = true
+                  running = true
+                  NovaState.status = sleepText()
+                  main.postDelayed({ startRec() }, 500)
+              }
+
+              private fun wake() {
+                  sleeping = false
+                  lastHeard = android.os.SystemClock.elapsedRealtime()
+                  rec?.destroy()
+                  rec = null
+                  if (Live.ready(this)) startLive() else {
+                      NovaState.reply = "Yes?"
+                      if (tts == null) tts = TextToSpeech(this, this)
+                      speak("Yes?")
+                  }
+              }
+
+              private fun idleTooLong() = !sleeping && android.os.SystemClock.elapsedRealtime() - lastHeard > 15000
+
+              private fun startFg() {''')
+          edit(S,'NovaState.status = "Listening…"','NovaState.status = if (sleeping) sleepText() else "Listening…"')
+          edit(S,'        // Any of the recognizer\'s guesses may be the scroll command.\n','''        if (sleeping) {
+                      val w = Prefs.s(this, "wake_word", "wake up nova")
+                      if (all?.any { it.lowercase().contains(w) || it.contains("നോവ") } == true) wake()
+                      else main.postDelayed({ startRec() }, 200)
+                      return
+                  }
+                  // Any of the recognizer's guesses may be the scroll command.
+          ''')
+          edit(S,'        if (text.isNullOrBlank()) {\n            main.postDelayed','''        if (text.isNullOrBlank()) {
+                      if (idleTooLong()) { sleep(); return }
+                      main.postDelayed''')
+          edit(S,'        main.postDelayed({ startRec() }, if (error','''        if (idleTooLong()) { sleep(); return }
+                  main.postDelayed({ startRec() }, if (error''')
+          # the 15s count restarts after NOVA finishes replying
+          edit(S,'if (Prefs.b(this, K.CONTINUOUS, true)) startRec() else stopSelf()',
+                 '''lastHeard = android.os.SystemClock.elapsedRealtime()
+                  if (Prefs.b(this, K.CONTINUOUS, true)) startRec() else stopSelf()''')
+
+          edit('NovaSettings.kt','"Keep listening after each command", true)\n','''"Keep listening after each command", true)
+                          PickRow(c, "Wake word (sleeps after 15s)", "wake_word", "wake up nova", listOf("wake up nova" to "Wake up Nova", "hey nova" to "Hey Nova", "nova" to "Nova"))
+          ''')
+          PY
       - name: Set app icon
         run: |
           R=NOVA-GITHUB-FIXED/app/src/main/res
