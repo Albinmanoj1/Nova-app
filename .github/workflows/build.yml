@@ -1638,4 +1638,226 @@ jobs:
                   <inset android:drawable="@drawable/nova_logo" android:inset="14%" />
               </foreground>
           </adaptive-icon>
-        
+          XML
+          M=NOVA-GITHUB-FIXED/app/src/main/AndroidManifest.xml
+          sed -i 's|android:icon="[^"]*"|android:icon="@mipmap/nova_icon"|; s|android:roundIcon="[^"]*"|android:roundIcon="@mipmap/nova_icon"|' $M
+          grep -q '@mipmap/nova_icon' $M || sed -i 's|<application|<application android:icon="@mipmap/nova_icon"|' $M
+      - name: Home background image
+        run: |
+          F=NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/MainActivity.kt
+          sed -i '/var tab by remember { mutableStateOf(0) }/{n;s|Column(Modifier.fillMaxSize()) {|Column(Modifier.fillMaxSize().then(if (tab == 0) Modifier.paint(androidx.compose.ui.res.painterResource(R.drawable.nova_logo), contentScale = androidx.compose.ui.layout.ContentScale.Fit, alpha = 0.18f) else Modifier)) {|}' $F
+          sed -i '0,/^import /s//import androidx.compose.ui.draw.paint\nimport /' $F
+          grep -q 'R.drawable.nova_logo' $F || { echo "Background not added"; exit 1; }
+      - name: Add hologram mode
+        run: |
+          mkdir -p NOVA-GITHUB-FIXED/app/src/main/assets
+          curl -fL --retry 3 -o NOVA-GITHUB-FIXED/app/src/main/assets/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+          python3 - <<'PY'
+          kt = r'''package com.nova.assistant
+
+          import android.Manifest
+          import android.app.ActivityManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.*
+          import android.media.AudioManager
+          import android.os.BatteryManager
+          import android.os.Bundle
+          import android.os.SystemClock
+          import android.view.View
+          import android.widget.FrameLayout
+          import androidx.activity.ComponentActivity
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.camera.core.CameraSelector
+          import androidx.camera.core.ImageAnalysis
+          import androidx.camera.core.Preview
+          import androidx.camera.lifecycle.ProcessCameraProvider
+          import androidx.camera.view.PreviewView
+          import androidx.core.content.ContextCompat
+          import com.google.mediapipe.framework.image.BitmapImageBuilder
+          import com.google.mediapipe.tasks.core.BaseOptions
+          import com.google.mediapipe.tasks.vision.core.RunningMode
+          import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+          import java.util.concurrent.Executors
+          import kotlin.math.hypot
+          import kotlin.math.max
+
+          object Holo {
+              fun open(c: Context): String = try {
+                  c.startActivity(Intent(c, HoloActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  "Hologram mode on."
+              } catch (e: Exception) { "I couldn't open hologram mode." }
+          }
+
+          class HoloActivity : ComponentActivity() {
+              private lateinit var preview: PreviewView
+              private lateinit var hud: HoloView
+              private val worker = Executors.newSingleThreadExecutor()
+              private var hands: HandLandmarker? = null
+              private val ask = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+                  if (it) camera() else finish()
+              }
+
+              override fun onCreate(state: Bundle?) {
+                  super.onCreate(state)
+                  preview = PreviewView(this)
+                  hud = HoloView(this)
+                  setContentView(FrameLayout(this).apply { addView(preview); addView(hud) })
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) camera()
+                  else ask.launch(Manifest.permission.CAMERA)
+              }
+
+              private fun camera() {
+                  try {
+                      val options = HandLandmarker.HandLandmarkerOptions.builder()
+                          .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
+                          .setRunningMode(RunningMode.LIVE_STREAM)
+                          .setNumHands(1)
+                          .setResultListener { r, image ->
+                              val p = r.landmarks().firstOrNull()?.map { PointF(it.x(), it.y()) }
+                              hud.post { hud.show(p, image.width, image.height) }
+                          }
+                          .setErrorListener { }
+                          .build()
+                      hands = HandLandmarker.createFromOptions(this, options)
+                  } catch (e: Exception) { hud.error = "Hand tracking failed: ${e.message}" }
+                  val future = ProcessCameraProvider.getInstance(this)
+                  future.addListener({
+                      val view = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+                      val frames = ImageAnalysis.Builder()
+                          .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                          .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                          .build()
+                      frames.setAnalyzer(worker) { frame ->
+                          frame.use {
+                              val turn = Matrix().apply {
+                                  postRotate(it.imageInfo.rotationDegrees.toFloat())
+                                  postScale(-1f, 1f)
+                              }
+                              val b = it.toBitmap()
+                              val upright = Bitmap.createBitmap(b, 0, 0, b.width, b.height, turn, true)
+                              hands?.detectAsync(BitmapImageBuilder(upright).build(), SystemClock.uptimeMillis())
+                          }
+                      }
+                      try {
+                          val provider = future.get()
+                          provider.unbindAll()
+                          provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, view, frames)
+                      } catch (e: Exception) { hud.error = "Camera failed: ${e.message}" }
+                  }, ContextCompat.getMainExecutor(this))
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  worker.execute { hands?.close(); hands = null }
+                  worker.shutdown()
+              }
+          }
+
+          class HoloView(c: Context) : View(c) {
+              var error = ""
+              private var points = listOf<PointF>()
+              private var orb = PointF(-1f, -1f)
+              private var open = false
+              private val cyan = Color.rgb(90, 225, 255)
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val chains = listOf(listOf(0, 1, 2, 3, 4), listOf(0, 5, 6, 7, 8), listOf(5, 9, 10, 11, 12),
+                  listOf(9, 13, 14, 15, 16), listOf(13, 17, 18, 19, 20), listOf(0, 17))
+
+              fun show(p: List<PointF>?, w: Int, h: Int) {
+                  // same centre-crop as the camera preview
+                  val s = max(width / w.toFloat(), height / h.toFloat())
+                  points = p?.map { PointF((it.x * w - w / 2f) * s + width / 2f, (it.y * h - h / 2f) * s + height / 2f) } ?: listOf()
+                  open = points.size == 21 && listOf(8, 12, 16, 20).all { far(points[it]) > far(points[it - 2]) * 1.1f }
+              }
+
+              private fun far(p: PointF) = hypot(p.x - points[0].x, p.y - points[0].y)
+
+              private fun panel(c: Canvas, top: Float, title: String, lines: List<String>) {
+                  val d = resources.displayMetrics.density
+                  val box = RectF(16 * d, top, 190 * d, top + (44 + 22 * lines.size) * d)
+                  paint.style = Paint.Style.FILL; paint.color = Color.argb(110, 20, 70, 90)
+                  c.drawRoundRect(box, 14 * d, 14 * d, paint)
+                  paint.style = Paint.Style.STROKE; paint.strokeWidth = d; paint.color = cyan
+                  c.drawRoundRect(box, 14 * d, 14 * d, paint)
+                  paint.style = Paint.Style.FILL; paint.color = Color.WHITE; paint.textAlign = Paint.Align.CENTER
+                  paint.textSize = 17 * d; c.drawText(title, box.centerX(), top + 26 * d, paint)
+                  paint.textSize = 14 * d
+                  lines.forEachIndexed { i, s -> c.drawText(s, box.centerX(), top + (50 + 22 * i) * d, paint) }
+              }
+
+              override fun onDraw(c: Canvas) {
+                  val d = resources.displayMetrics.density
+                  val battery = (context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
+                      .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                  val mem = ActivityManager.MemoryInfo()
+                  (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mem)
+                  val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  panel(c, 90 * d, "STATUS", listOf("POWER $battery%", "MEMORY ${100 - mem.availMem * 100 / mem.totalMem}%"))
+                  panel(c, 200 * d, "MUSIC", listOf(if (audio.isMusicActive) "Playing" else "Stopped",
+                      "VOL " + "|".repeat(audio.getStreamVolume(AudioManager.STREAM_MUSIC))))
+
+                  if (orb.x < 0) orb.set(width / 2f, height / 3f)
+                  if (open) orb.set(orb.x + (points[9].x - orb.x) * 0.25f, orb.y + (points[9].y - 150 * d - orb.y) * 0.25f)
+                  val t = SystemClock.uptimeMillis() / 15f % 360
+                  paint.style = Paint.Style.STROKE; paint.strokeWidth = 2 * d; paint.color = cyan
+                  for (i in 0 until 4) {
+                      c.save(); c.rotate(t + i * 45, orb.x, orb.y)
+                      c.drawOval(orb.x - 60 * d, orb.y - 24 * d, orb.x + 60 * d, orb.y + 24 * d, paint)
+                      c.restore()
+                  }
+                  paint.style = Paint.Style.FILL; paint.color = Color.WHITE
+                  paint.setShadowLayer(24 * d, 0f, 0f, cyan)
+                  c.drawCircle(orb.x, orb.y, 18 * d, paint)
+                  paint.clearShadowLayer()
+
+                  if (points.size == 21) {
+                      paint.color = cyan; paint.strokeWidth = 3 * d
+                      chains.forEach { l -> l.zipWithNext { a, b -> c.drawLine(points[a].x, points[a].y, points[b].x, points[b].y, paint) } }
+                      paint.color = Color.WHITE
+                      points.forEach { c.drawCircle(it.x, it.y, 4 * d, paint) }
+                  }
+                  paint.color = cyan; paint.textSize = 18 * d; paint.textAlign = Paint.Align.CENTER
+                  c.drawText(error.ifEmpty { if (open) "OPEN HAND > ORB FOLLOWS" else "SHOW YOUR OPEN HAND" }, width / 2f, height - 60 * d, paint)
+                  postInvalidateOnAnimation()
+              }
+          }
+          '''
+          p = 'NOVA-GITHUB-FIXED/app/'
+          def sub(f, old, new):
+              s = open(p + f, encoding='utf-8').read()
+              assert old in s, f + ': ' + old
+              open(p + f, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          d = 'src/main/java/com/nova/assistant/'
+          open(p + d + 'Holo.kt', 'w', encoding='utf-8').write(kt)
+          sub('build.gradle.kts', 'dependencies {', 'dependencies {\n    implementation("com.google.mediapipe:tasks-vision:0.10.14")\n    implementation("androidx.camera:camera-camera2:1.3.4")\n    implementation("androidx.camera:camera-lifecycle:1.3.4")\n    implementation("androidx.camera:camera-view:1.3.4")')
+          sub('src/main/AndroidManifest.xml', '</application>', '<activity android:name=".HoloActivity" android:exported="false" android:screenOrientation="portrait" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />\n    </application>')
+          sub(d + 'Brain.kt', '        val cmd = Features.manglish(t)\n', '        if (t.contains("hologram") || t.contains("ഹോളോഗ്രാം")) return Result(Holo.open(c))\n\n        val cmd = Features.manglish(t)\n')
+          sub(d + 'NovaSettings.kt', r'Item("\u2641", "Language")', r'Item("\u2726", "Hologram mode", onClick = { Holo.open(c) })' + '\n            ' + r'Item("\u2641", "Language")')
+          PY
+      - name: Restore signing key
+        env:
+          KEY: ${{ secrets.KEYSTORE }}
+        run: |
+          test -n "$KEY" || { echo "KEYSTORE secret is missing"; exit 1; }
+          echo "$KEY" | base64 -d > "$RUNNER_TEMP/nova.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/nova.jks" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build APK
+        run: |
+          cd NOVA-GITHUB-FIXED
+          sed -i "s|versionName = \"1.0\"|versionName = \"$GITHUB_RUN_NUMBER.0\"|" app/build.gradle.kts
+          gradle assembleDebug --no-daemon
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk "NOVA-v$GITHUB_RUN_NUMBER.apk"
+          gh release create "v$((200000 + GITHUB_RUN_NUMBER))" "NOVA-v$GITHUB_RUN_NUMBER.apk" --title "NOVA v$GITHUB_RUN_NUMBER" --notes "NOVA build $GITHUB_RUN_NUMBER" --latest
