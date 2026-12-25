@@ -648,6 +648,7 @@ jobs:
           edit(P, '.url(url).header("Authorization", "Bearer $key")\n', '.url(url)\n        if ("api.anthropic.com" in url) b.header("x-api-key", key).header("anthropic-version", "2023-06-01")\n        else b.header("Authorization", "Bearer $key")\n')
           edit(P, '"openrouter" to "OpenRouter")', '"openrouter" to "OpenRouter", "anthropic" to "Claude")')
           edit(P, '"openrouter" to "https://openrouter.ai/keys")', '"openrouter" to "https://openrouter.ai/keys", "anthropic" to "https://platform.claude.com/settings/keys")')
+          edit(P, 'callTimeout(45, TimeUnit.SECONDS)', 'readTimeout(45, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS)')
           # Gemini fails (limit etc.) -> Claude, if a Claude key is saved
           edit(P, 'val out = Gemini.ask(key, model, sys, history, user)', '''val out = try {
                           Gemini.ask(key, model, sys, history, user)
@@ -726,7 +727,8 @@ jobs:
           object PhotoChat {
               val log = mutableStateListOf<ChatMsg>()
               var busy by mutableStateOf(false)
-              private val http = OkHttpClient.Builder().callTimeout(90, TimeUnit.SECONDS).build()
+              private val http = OkHttpClient.Builder().readTimeout(90, TimeUnit.SECONDS)
+                  .callTimeout(120, TimeUnit.SECONDS).build()
 
               fun load(c: Context, uri: Uri): Bitmap? = try {
                   val b = if (Build.VERSION.SDK_INT >= 28)
