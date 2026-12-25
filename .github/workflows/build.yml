@@ -632,6 +632,274 @@ jobs:
                'Item("\\u2605", "Memory") { MemoryUI() }\n            Item("\\u2699", "Permissions")')
           print('Memory added')
           MEMPY
+      - name: Add Claude and photo chat
+        run: |
+          python3 - <<'CLPY'
+          d = 'NOVA-GITHUB-FIXED/app/src/main/'
+          j = d + 'java/com/nova/assistant/'
+
+          def edit(f, old, new):
+              s = open(f, encoding='utf-8').read()
+              assert s.count(old) == 1, 'claude patch: cannot patch ' + f + ' at: ' + old
+              open(f, 'w', encoding='utf-8').write(s.replace(old, new))
+
+          P = j + 'Providers.kt'
+          edit(P, '"openrouter" to "https://openrouter.ai/api/v1")', '"openrouter" to "https://openrouter.ai/api/v1", "anthropic" to "https://api.anthropic.com/v1")')
+          edit(P, '.url(url).header("Authorization", "Bearer $key")\n', '.url(url)\n        if ("api.anthropic.com" in url) b.header("x-api-key", key).header("anthropic-version", "2023-06-01")\n        else b.header("Authorization", "Bearer $key")\n')
+          edit(P, '"openrouter" to "OpenRouter")', '"openrouter" to "OpenRouter", "anthropic" to "Claude")')
+          edit(P, '"openrouter" to "https://openrouter.ai/keys")', '"openrouter" to "https://openrouter.ai/keys", "anthropic" to "https://platform.claude.com/settings/keys")')
+          # Gemini fails (limit etc.) -> Claude, if a Claude key is saved
+          edit(P, 'val out = Gemini.ask(key, model, sys, history, user)', '''val out = try {
+                          Gemini.ask(key, model, sys, history, user)
+                      } catch (e: Exception) {
+                          if (Prefs.s(c, "key_anthropic").isBlank()) throw e
+                          asJson(claude(c, sys, history.flatMap { listOf(msg("user", it.first), msg("assistant", it.second)) } + msg("user", user)))
+                      }''')
+          edit(P, '        val model = Prefs.s(c, "model_$p")\n        if (model.isBlank()) error', '''        if (p == "anthropic") {
+                      val out = asJson(claude(c, sys, history.flatMap { listOf(msg("user", it.first), msg("assistant", it.second)) } + msg("user", user)))
+                      return if (found.isEmpty()) out else chatOnly(out)
+                  }
+                  val model = Prefs.s(c, "model_$p")
+                  if (model.isBlank()) error''')
+          edit(P, '    private fun chatOnly(', '''    fun msg(role: String, content: Any): JSONObject = JSONObject().put("role", role).put("content", content)
+
+              fun claude(c: Context, system: String, msgs: List<JSONObject>): String {
+                  val body = JSONObject().put("model", Prefs.s(c, "model_anthropic").ifBlank { "claude-haiku-5-5" })
+                      .put("max_tokens", 2048).put("system", system).put("messages", JSONArray(msgs))
+                  val a = call("https://api.anthropic.com/v1/messages", Prefs.s(c, "key_anthropic"), body).getJSONArray("content")
+                  return (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("type") == "text" }
+                      .joinToString("") { it.getString("text") }
+              }
+
+              private fun asJson(text: String): String {
+                  val a = text.indexOf('{')
+                  val z = text.lastIndexOf('}')
+                  return if (a >= 0 && z > a) text.substring(a, z + 1)
+                      else JSONObject().put("action", "chat").put("say", text).toString()
+              }
+
+              private fun chatOnly(''')
+
+          open(j + 'ChatActivity.kt', 'w', encoding='utf-8').write(r'''package com.nova.assistant
+
+          import android.Manifest
+          import android.content.ContentValues
+          import android.content.Context
+          import android.content.pm.PackageManager
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.ImageDecoder
+          import android.net.Uri
+          import android.os.*
+          import android.provider.MediaStore
+          import android.util.Base64
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.Image
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.lazy.rememberLazyListState
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.text.selection.SelectionContainer
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.asImageBitmap
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.unit.dp
+          import okhttp3.MediaType.Companion.toMediaType
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import okhttp3.RequestBody.Companion.toRequestBody
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.ByteArrayOutputStream
+          import java.util.concurrent.TimeUnit
+
+          data class ChatMsg(val mine: Boolean, val text: String, val photo: Bitmap? = null)
+
+          object PhotoChat {
+              val log = mutableStateListOf<ChatMsg>()
+              var busy by mutableStateOf(false)
+              private val http = OkHttpClient.Builder().callTimeout(90, TimeUnit.SECONDS).build()
+
+              fun load(c: Context, uri: Uri): Bitmap? = try {
+                  val b = if (Build.VERSION.SDK_INT >= 28)
+                      ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.contentResolver, uri)) { d, info, _ ->
+                          d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                          d.setTargetSampleSize(maxOf(1, maxOf(info.size.width, info.size.height) / 1568))
+                      }
+                  else c.contentResolver.openInputStream(uri)!!.use {
+                      BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = 4 })!!
+                  }
+                  val f = minOf(1f, 1568f / maxOf(b.width, b.height))
+                  Bitmap.createScaledBitmap(b, (b.width * f).toInt(), (b.height * f).toInt(), true)
+              } catch (e: Exception) {
+                  null
+              }
+
+              private fun b64(b: Bitmap): String {
+                  val o = ByteArrayOutputStream()
+                  b.compress(Bitmap.CompressFormat.JPEG, 80, o)
+                  return Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP)
+              }
+
+              private const val SYSTEM = "You are a helpful chat assistant. Reply in the user's language. Use plain text."
+
+              private fun claude(c: Context, turns: List<ChatMsg>): String = Providers.claude(c, SYSTEM, turns.map { m ->
+                  val parts = JSONArray()
+                  m.photo?.let {
+                      parts.put(JSONObject().put("type", "image").put("source",
+                          JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", b64(it))))
+                  }
+                  parts.put(JSONObject().put("type", "text").put("text", m.text))
+                  Providers.msg(if (m.mine) "user" else "assistant", parts)
+              })
+
+              private fun gemini(c: Context, turns: List<ChatMsg>): String {
+                  val key = Prefs.s(c, K.API_KEY)
+                  val model = Prefs.s(c, K.MODEL).ifBlank { Gemini.pickModel(key) ?: error("No Gemini model") }
+                  val contents = JSONArray()
+                  turns.forEach { m ->
+                      val parts = JSONArray().put(JSONObject().put("text", m.text))
+                      m.photo?.let { parts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", b64(it)))) }
+                      contents.put(JSONObject().put("role", if (m.mine) "user" else "model").put("parts", parts))
+                  }
+                  val body = JSONObject().put("contents", contents)
+                      .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM))))
+                  val req = Request.Builder().url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                      .header("x-goog-api-key", key).post(body.toString().toRequestBody("application/json".toMediaType())).build()
+                  http.newCall(req).execute().use { r ->
+                      if (!r.isSuccessful) error("Google says ${r.code}")
+                      val p = JSONObject(r.body?.string().orEmpty()).getJSONArray("candidates").getJSONObject(0)
+                          .getJSONObject("content").getJSONArray("parts")
+                      return (0 until p.length()).joinToString("") { p.getJSONObject(it).optString("text") }
+                  }
+              }
+
+              fun send(c: Context, text: String, photo: Bitmap?, failed: () -> Unit) {
+                  val mine = ChatMsg(true, text.ifBlank { "Describe this photo." }, photo)
+                  var past = log.toList().takeLast(10)
+                  log.add(mine)
+                  busy = true
+                  val main = Handler(Looper.getMainLooper())
+                  Thread {
+                      val turns = past + mine
+                      val hasClaude = Prefs.s(c, "key_anthropic").isNotBlank()
+                      val result = runCatching {
+                          if (hasClaude && Providers.current(c) == "anthropic") claude(c, turns)
+                          else try {
+                              gemini(c, turns)
+                          } catch (e: Exception) {
+                              if (!hasClaude) throw e
+                              claude(c, turns)
+                          }
+                      }
+                      main.post {
+                          busy = false
+                          result.onSuccess { log.add(ChatMsg(false, it)) }.onFailure {
+                              log.remove(mine)
+                              failed()
+                              android.widget.Toast.makeText(c, "Couldn't send: ${it.message}", android.widget.Toast.LENGTH_LONG).show()
+                          }
+                      }
+                  }.start()
+              }
+          }
+
+          class ChatActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      MaterialTheme(colorScheme = if (Ui.dark) darkColorScheme() else lightColorScheme()) { ChatScreen() }
+                  }
+              }
+          }
+
+          @Composable
+          private fun ChatScreen() {
+              val c = LocalContext.current
+              var text by remember { mutableStateOf("") }
+              var photo by remember { mutableStateOf<Bitmap?>(null) }
+              var shot by remember { mutableStateOf<Uri?>(null) }
+              val list = rememberLazyListState()
+
+              val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
+                  if (u != null) photo = PhotoChat.load(c, u)
+              }
+              val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+                  if (ok) shot?.let { photo = PhotoChat.load(c, it) }
+              }
+              fun openCamera() {
+                  try {
+                      val v = ContentValues().apply {
+                          put(MediaStore.Images.Media.DISPLAY_NAME, "nova_${System.currentTimeMillis()}.jpg")
+                          put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                      }
+                      val u = c.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
+                      shot = u
+                      take.launch(u)
+                  } catch (e: Exception) {
+                      android.widget.Toast.makeText(c, "Camera not available. Use Gallery.", android.widget.Toast.LENGTH_LONG).show()
+                  }
+              }
+              val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) openCamera() }
+
+              LaunchedEffect(PhotoChat.log.size) { if (PhotoChat.log.isNotEmpty()) list.animateScrollToItem(PhotoChat.log.size - 1) }
+
+              Column(Modifier.fillMaxSize().background(Ui.page).padding(12.dp)) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                      Text("NOVA Chat", Modifier.weight(1f), color = Ui.ink, style = MaterialTheme.typography.titleLarge)
+                      TextButton(onClick = { PhotoChat.log.clear() }, enabled = !PhotoChat.busy) { Text("New chat") }
+                  }
+                  LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
+                      items(PhotoChat.log) { m ->
+                          Column(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                              horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {
+                              Column(Modifier.background(Ui.card, RoundedCornerShape(16.dp)).padding(12.dp)) {
+                                  m.photo?.let { Image(it.asImageBitmap(), "photo", Modifier.size(200.dp)) }
+                                  SelectionContainer { Text(m.text, color = Ui.ink) }
+                              }
+                          }
+                      }
+                  }
+                  if (PhotoChat.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                  photo?.let {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Image(it.asImageBitmap(), "selected", Modifier.size(72.dp))
+                          TextButton(onClick = { photo = null }) { Text("Remove") }
+                      }
+                  }
+                  Row {
+                      TextButton(onClick = { pick.launch("image/*") }) { Text("Gallery") }
+                      TextButton(onClick = {
+                          if (c.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
+                          else perm.launch(Manifest.permission.CAMERA)
+                      }) { Text("Camera") }
+                  }
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                      OutlinedTextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 4)
+                      TextButton(enabled = !PhotoChat.busy && (text.isNotBlank() || photo != null), onClick = {
+                          val t = text
+                          val p = photo
+                          text = ""
+                          photo = null
+                          PhotoChat.send(c, t, p) { text = t; photo = p }
+                      }) { Text("Send") }
+                  }
+              }
+          }
+          '''.replace('var past', 'val past'))
+
+          edit(d + 'AndroidManifest.xml', '        <service\n            android:name=".ListenService"', '        <activity\n            android:name=".ChatActivity"\n            android:exported="false"\n            android:configChanges="orientation|screenSize|keyboardHidden"\n            android:windowSoftInputMode="adjustResize" />\n\n        <service\n            android:name=".ListenService"')
+          edit(j + 'NovaSettings.kt', 'Item("\\u2605", "Memory")', 'Item("\\u270e", "Chat", "Photo", onClick = { c.startActivity(Intent(c, ChatActivity::class.java)) })\n            Item("\\u2605", "Memory")')
+          print('Claude and photo chat added')
+          CLPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
