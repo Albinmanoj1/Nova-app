@@ -902,6 +902,288 @@ jobs:
           edit(j + 'NovaSettings.kt', 'Item("\\u2605", "Memory")', 'Item("\\u270e", "Chat", "Photo", onClick = { c.startActivity(Intent(c, ChatActivity::class.java)) })\n            Item("\\u2605", "Memory")')
           print('Claude and photo chat added')
           CLPY
+      - name: Add timed wake-up and tasks
+        run: |
+          python3 - <<'TASKPY'
+          #!/usr/bin/env python3
+          """Adds timed wake-up and tasks to NOVA. Run after unzip/patches, before Gradle."""
+          import pathlib
+          import re
+          import sys
+
+          KOTLIN = r'''package __PKG__
+
+          import android.app.*
+          import android.content.*
+          import android.media.AudioAttributes
+          import android.media.RingtoneManager
+          import android.net.Uri
+          import android.os.*
+          import android.provider.Settings
+          import android.speech.tts.TextToSpeech
+          import android.view.WindowManager
+          import android.widget.Button
+          import java.util.Calendar
+
+          object NovaTasks {
+              private const val PREFS = "nova_tasks"
+              private const val CHANNEL = "nova_alarm"
+
+              private val TIME = Regex("""(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?m\.?|p\.?m\.?|mani\w*|o'?clock|മണി\S*)?""")
+              private val CANCEL = Regex("""cancel|delete|stop|turn off""")
+              private val TRIGGER = Regex("""wake|remind|alarm|open|play|vil+i|orm+ip|വിളി|ഓർമ""")
+
+              /** Returns what to say if this was a timed task, otherwise null. */
+              fun command(context: Context, command: String): String? {
+                  val text = command.lowercase()
+                  if (!TRIGGER.containsMatchIn(text) || CANCEL.containsMatchIn(text)) return null
+                  val match = TIME.findAll(text).firstOrNull {
+                      it.groupValues[3].isNotEmpty() || it.groupValues[2].isNotEmpty() ||
+                          text.substring(0, it.range.first).trimEnd().endsWith(" at")
+                  } ?: return null
+
+                  val hour = match.groupValues[1].toInt()
+                  val minute = match.groupValues[2].toIntOrNull() ?: 0
+                  if (hour > 23 || minute > 59) return null
+                  val suffix = match.groupValues[3].replace(".", "")
+
+                  val hours = when {
+                      suffix == "am" -> listOf(hour % 12)
+                      suffix == "pm" -> listOf(hour % 12 + 12)
+                      hour in 1..12 -> listOf(hour % 12, hour % 12 + 12)
+                      else -> listOf(hour)
+                  }
+                  val now = System.currentTimeMillis()
+                  val time = hours.map { h ->
+                      Calendar.getInstance().apply {
+                          set(Calendar.HOUR_OF_DAY, h)
+                          set(Calendar.MINUTE, minute)
+                          set(Calendar.SECOND, 0)
+                          set(Calendar.MILLISECOND, 0)
+                          if (timeInMillis <= now) add(Calendar.DAY_OF_YEAR, 1)
+                      }.timeInMillis
+                  }.minOrNull()!!
+
+                  if (!schedule(context, time, command)) return "Allow alarms, then say it again."
+                  context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                      .edit().putString(time.toString(), command).apply()
+                  val shown = android.text.format.DateFormat.getTimeFormat(context).format(time)
+                  askPermissions(context)
+                  return "Okay, set for $shown."
+              }
+
+              fun schedule(context: Context, time: Long, task: String): Boolean {
+                  val alarms = context.getSystemService(AlarmManager::class.java)
+                  if (Build.VERSION.SDK_INT >= 31 && !alarms.canScheduleExactAlarms()) {
+                      open(context, Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                      return false
+                  }
+                  val intent = Intent(context, NovaAlarmReceiver::class.java)
+                      .setData(Uri.parse("nova://task/$time"))
+                      .putExtra("task", task)
+                  val pending = PendingIntent.getBroadcast(
+                      context, 0, intent,
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+                  alarms.setAlarmClock(AlarmManager.AlarmClockInfo(time, pending), pending)
+                  return true
+              }
+
+              private fun retry(context: Context, task: String): PendingIntent {
+                  val intent = Intent(context, NovaAlarmReceiver::class.java)
+                      .setData(Uri.parse("nova://retry/" + task.hashCode()))
+                      .putExtra("task", task)
+                  return PendingIntent.getBroadcast(
+                      context, 0, intent,
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+              }
+
+              fun stop(context: Context, task: String) {
+                  context.getSystemService(AlarmManager::class.java).cancel(retry(context, task))
+                  context.getSystemService(NotificationManager::class.java).cancel(7001)
+              }
+
+              fun restore(context: Context) {
+                  val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                  for ((key, value) in prefs.all) {
+                      val time = key.toLongOrNull() ?: continue
+                      if (time > System.currentTimeMillis()) schedule(context, time, value.toString())
+                  }
+              }
+
+              fun ring(context: Context, task: String) {
+                  // Ring again in one minute unless the user taps Stop
+                  val again = retry(context, task)
+                  context.getSystemService(AlarmManager::class.java)
+                      .setAlarmClock(AlarmManager.AlarmClockInfo(System.currentTimeMillis() + 60_000, again), again)
+                  val manager = context.getSystemService(NotificationManager::class.java)
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      val channel = NotificationChannel(CHANNEL, "NOVA alarms", NotificationManager.IMPORTANCE_HIGH)
+                      channel.setSound(
+                          RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+                          AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+                      )
+                      manager.createNotificationChannel(channel)
+                  }
+                  val screen = Intent(context, NovaAlarmActivity::class.java)
+                      .putExtra("task", task)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  val pending = PendingIntent.getActivity(
+                      context, 1, screen,
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL)
+                                else Notification.Builder(context)
+                  val note = builder.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                      .setContentTitle("NOVA")
+                      .setContentText(task)
+                      .setCategory(Notification.CATEGORY_ALARM)
+                      .setOngoing(true)
+                      .setContentIntent(pending)
+                      .setFullScreenIntent(pending, true)
+                      .build()
+                  note.flags = note.flags or Notification.FLAG_INSISTENT
+                  manager.notify(7001, note)
+                  if (Settings.canDrawOverlays(context)) context.startActivity(screen)
+              }
+
+              private fun askPermissions(context: Context) {
+                  if (Build.VERSION.SDK_INT >= 33 && context is Activity) {
+                      context.requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 7001)
+                  }
+                  if (!Settings.canDrawOverlays(context)) {
+                      open(context, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                  }
+              }
+
+              private fun open(context: Context, action: String) {
+                  context.startActivity(
+                      Intent(action, Uri.parse("package:" + context.packageName))
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  )
+              }
+          }
+
+          class NovaAlarmReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  if (intent.action == Intent.ACTION_BOOT_COMPLETED) NovaTasks.restore(context)
+                  else NovaTasks.ring(context, intent.getStringExtra("task") ?: "Wake up")
+              }
+          }
+
+          class NovaAlarmActivity : Activity() {
+              private var tts: TextToSpeech? = null
+              private val handler = Handler(Looper.getMainLooper())
+              private var responded = false
+
+              override fun onCreate(state: Bundle?) {
+                  super.onCreate(state)
+                  if (Build.VERSION.SDK_INT >= 27) {
+                      setShowWhenLocked(true)
+                      setTurnScreenOn(true)
+                  }
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+                  val task = intent.getStringExtra("task") ?: "Wake up"
+                  val app = when {
+                      task.contains("youtube", true) -> "com.google.android.youtube"
+                      task.contains("spotify", true) -> "com.spotify.music"
+                      else -> null
+                  }
+                  setContentView(Button(this).apply {
+                      text = "NOVA\n\n$task\n\nTap to stop"
+                      textSize = 24f
+                      setOnClickListener {
+                          app?.let { pkg -> packageManager.getLaunchIntentForPackage(pkg) }
+                              ?.let { launch -> startActivity(launch) }
+                          responded = true
+                          NovaTasks.stop(context, task)
+                          finish()
+                      }
+                  })
+                  tts = TextToSpeech(this) { status ->
+                      if (status == TextToSpeech.SUCCESS) speak(task)
+                  }
+              }
+
+              private fun speak(task: String) {
+                  if (responded) return
+                  tts?.speak("Time aayi. $task", TextToSpeech.QUEUE_FLUSH, null, "nova")
+                  handler.postDelayed({ speak(task) }, 8000)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {}
+
+              override fun onDestroy() {
+                  handler.removeCallbacksAndMessages(null)
+                  tts?.shutdown()
+                  super.onDestroy()
+              }
+          }
+          '''
+
+          PERMISSIONS = [
+              '<uses-permission android:name="android.permission.USE_EXACT_ALARM" />',
+              '<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />',
+              '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+              '<uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />',
+              '<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />',
+              '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />',
+          ]
+
+          COMPONENTS = """
+                  <receiver android:name="__PKG__.NovaAlarmReceiver" android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                      </intent-filter>
+                  </receiver>
+                  <activity android:name="__PKG__.NovaAlarmActivity" android:exported="false" android:launchMode="singleInstance"
+                      android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+          """
+
+          manifests = [p for p in pathlib.Path(".").rglob("src/main/AndroidManifest.xml")
+                       if "build" not in p.parts and "<application" in p.read_text()]
+          if not manifests:
+              sys.exit("AndroidManifest.xml not found")
+          manifest = manifests[0]
+          xml = manifest.read_text()
+          module = manifest.parents[2]
+
+          package = None
+          for name in ("build.gradle", "build.gradle.kts"):
+              gradle = module / name
+              if gradle.exists():
+                  found = re.search(r"namespace\s*=?\s*[\"']([\w.]+)", gradle.read_text())
+                  if found:
+                      package = found.group(1)
+          if not package:
+              found = re.search(r"<manifest[^>]*\spackage=\"([\w.]+)\"", xml)
+              package = found.group(1) if found else sys.exit("Package name not found")
+
+          target = manifest.parent / "java" / package.replace(".", "/")
+          target.mkdir(parents=True, exist_ok=True)
+          (target / "NovaScheduler.kt").write_text(KOTLIN.replace("__PKG__", package))
+
+          if "NovaAlarmReceiver" not in xml:
+              missing = [p for p in PERMISSIONS
+                         if re.search(r'android:name="([^"]+)"', p).group(0) not in xml]
+              xml = xml.replace("<application", "\n    ".join(missing + ["<application"]), 1)
+              xml = xml.replace("</application>",
+                                COMPONENTS.replace("__PKG__", package) + "    </application>", 1)
+              manifest.write_text(xml)
+
+          brain = target / "Brain.kt"
+          code = brain.read_text()
+          if "NovaTasks.command" not in code:
+              marker = "        Memory.command(c, raw)?.let { return fin(it) }"
+              if code.count(marker) != 1:
+                  sys.exit("Could not hook Brain.kt")
+              brain.write_text(code.replace(
+                  marker, "        NovaTasks.command(c, raw)?.let { return fin(it) }\n" + marker))
+          print(f"Scheduler added to {package}")
+          TASKPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
