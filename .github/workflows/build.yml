@@ -1421,6 +1421,31 @@ jobs:
           (main.parent / "NovaNotice.kt").write_text(kotlin)
           print("Notice pop-up added")
           NOTEPY
+      - name: Add privacy link in About
+        run: |
+          python3 - <<'PRIVPY'
+          import pathlib, os, re, sys
+
+          f = pathlib.Path("NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/MainActivity.kt")
+          code = f.read_text()
+          hook = re.search(r'^([ \t]*)Panel\("ABOUT"\) \{\n', code, re.M)
+          if not hook:
+              sys.exit("About section not found")
+          url = "https://github.com/" + os.environ["GITHUB_REPOSITORY"] + "/blob/HEAD/privacy.md"
+          button = (hook[1] + "    androidx.compose.material3.TextButton(onClick = { c.startActivity("
+                    "android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(\""
+                    + url + "\"))) }) { Text(\"Privacy policy\") }\n")
+          f.write_text(code[:hook.end()] + button + code[hook.end():])
+          print("Privacy link added")
+          PRIVPY
+      - name: Use one Telegram contact
+        run: |
+          f=NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/MainActivity.kt
+          grep -q 'sammucicbot' "$f" || { echo "Old contact not found"; exit 1; }
+          sed -i 's/sammucicbot/JohnDurjd/g' "$f"
+          sed -i 's/sammucicbot/JohnDurjd/g' "${f%/*}/NovaSettings.kt"
+          # Show the contact in About as a filled button
+          sed -i '/Text("Telegram: @JohnDurjd")/ { s/material3\.TextButton(/material3.Button(/; s/Text("Telegram: @JohnDurjd")/Text("Contact: @JohnDurjd")/; }' "$f"
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
