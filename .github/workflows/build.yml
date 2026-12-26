@@ -1336,6 +1336,91 @@ jobs:
                   marker, "        NovaBattery.command(c, raw)?.let { return fin(it) }\n" + marker))
           print("Battery alerts added")
           BATPY
+      - name: Add notice pop-up
+        run: |
+          python3 - <<'NOTEPY'
+          import pathlib, os, re, sys
+
+          found = list(pathlib.Path(".").rglob("MainActivity.kt"))
+          if not found:
+              sys.exit("MainActivity.kt not found")
+          main = found[0]
+          code = main.read_text()
+          package = re.search(r"^package\s+([\w.]+)", code, re.M).group(1)
+          hook = re.search(r"^([ \t]*)setContent\s*\{", code, re.M)
+          if not hook:
+              sys.exit("Could not hook MainActivity.kt")
+          if "NovaNotice.show" not in code:
+              main.write_text(code[:hook.start()] + hook[1] + "NovaNotice.show(this)\n" + code[hook.start():])
+
+          kotlin = r"""package __PKG__
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.BitmapFactory
+          import android.net.Uri
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import org.json.JSONObject
+          import java.net.URL
+
+          object NovaNotice {
+              private const val SOURCE = "https://raw.githubusercontent.com/__REPO__/HEAD/notice.json"
+
+              fun show(activity: Activity) {
+                  Thread {
+                      try {
+                          val note = JSONObject(URL(SOURCE).readText())
+                          val id = note.optString("id")
+                          val prefs = activity.getSharedPreferences("nova_notice", Context.MODE_PRIVATE)
+                          if (id.isBlank() || id == prefs.getString("seen", "")) return@Thread
+                          val photo = note.optString("photo")
+                          val image = if (photo.startsWith("https://")) try {
+                              URL(photo).openStream().use { BitmapFactory.decodeStream(it) }
+                          } catch (e: Exception) { null } else null
+                          activity.runOnUiThread {
+                              if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                              val box = LinearLayout(activity).apply {
+                                  orientation = LinearLayout.VERTICAL
+                                  setPadding(48, 24, 48, 0)
+                              }
+                              if (image != null) box.addView(ImageView(activity).apply {
+                                  setImageBitmap(image)
+                                  adjustViewBounds = true
+                              })
+                              box.addView(TextView(activity).apply {
+                                  text = note.optString("text")
+                                  textSize = 16f
+                                  setTextIsSelectable(true)
+                              })
+                              val dialog = AlertDialog.Builder(activity)
+                                  .setTitle(note.optString("title", "NOVA"))
+                                  .setView(ScrollView(activity).apply { addView(box) })
+                                  .setNegativeButton("Close", null)
+                              val link = note.optString("link")
+                              if (link.startsWith("https://")) dialog.setPositiveButton("Open link") { _, _ ->
+                                  try {
+                                      activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                                  } catch (e: Exception) {}
+                              }
+                              dialog.show()
+                              prefs.edit().putString("seen", id).apply()
+                          }
+                      } catch (e: Exception) {
+                          // No notice file or no internet: show nothing
+                      }
+                  }.start()
+              }
+          }
+          """
+          kotlin = kotlin.replace("__PKG__", package).replace("__REPO__", os.environ["GITHUB_REPOSITORY"])
+          (main.parent / "NovaNotice.kt").write_text(kotlin)
+          print("Notice pop-up added")
+          NOTEPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
