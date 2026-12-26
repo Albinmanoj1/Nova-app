@@ -784,6 +784,33 @@ jobs:
                   }
               }
 
+              // OpenAI, xAI and OpenRouter share the same chat format
+              private fun compatible(c: Context, p: String, turns: List<ChatMsg>): String {
+                  val key = Prefs.s(c, "key_$p")
+                  if (key.isBlank()) error("Add an API key in settings")
+                  val model = Prefs.s(c, "model_$p")
+                  if (model.isBlank()) error("Choose a model in settings")
+                  val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", SYSTEM))
+                  turns.forEach { m ->
+                      val content: Any = m.photo?.let {
+                          JSONArray()
+                              .put(JSONObject().put("type", "text").put("text", m.text))
+                              .put(JSONObject().put("type", "image_url").put("image_url",
+                                  JSONObject().put("url", "data:image/jpeg;base64," + b64(it))))
+                      } ?: m.text
+                      msgs.put(JSONObject().put("role", if (m.mine) "user" else "assistant").put("content", content))
+                  }
+                  val body = JSONObject().put("model", model).put("messages", msgs)
+                  val req = Request.Builder().url(Providers.BASE.getValue(p) + "/chat/completions")
+                      .header("Authorization", "Bearer $key")
+                      .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+                  http.newCall(req).execute().use { r ->
+                      if (!r.isSuccessful) error("Server says ${r.code}")
+                      return JSONObject(r.body?.string().orEmpty()).getJSONArray("choices")
+                          .getJSONObject(0).getJSONObject("message").getString("content")
+                  }
+              }
+
               fun send(c: Context, text: String, photo: Bitmap?, failed: () -> Unit) {
                   val mine = ChatMsg(true, text.ifBlank { "Describe this photo." }, photo)
                   var past = log.toList().takeLast(10)
@@ -794,9 +821,10 @@ jobs:
                       val turns = past + mine
                       val hasClaude = Prefs.s(c, "key_anthropic").isNotBlank()
                       val result = runCatching {
-                          if (hasClaude && Providers.current(c) == "anthropic") claude(c, turns)
+                          val p = Providers.current(c)
+                          if (p == "anthropic") claude(c, turns)
                           else try {
-                              gemini(c, turns)
+                              if (p == "gemini") gemini(c, turns) else compatible(c, p, turns)
                           } catch (e: Exception) {
                               if (!hasClaude) throw e
                               claude(c, turns)
@@ -1314,22 +1342,4 @@ jobs:
         run: |
           test -n "$KEY" || { echo "KEYSTORE secret is missing"; exit 1; }
           echo "$KEY" | base64 -d > "$RUNNER_TEMP/nova.jks"
-          echo "KEYSTORE_FILE=$RUNNER_TEMP/nova.jks" >> "$GITHUB_ENV"
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - name: Build APK
-        run: |
-          cd NOVA-GITHUB-FIXED
-          sed -i "s|versionName = \"1.0\"|versionName = \"$GITHUB_RUN_NUMBER.0\"|" app/build.gradle.kts
-          gradle assembleDebug --no-daemon
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk "NOVA-v$GITHUB_RUN_NUMBER.apk"
-          gh release create "v$((200000 + GITHUB_RUN_NUMBER))" "NOVA-v$GITHUB_RUN_NUMBER.apk" --title "NOVA v$GITHUB_RUN_NUMBER" --notes "NOVA build $GITHUB_RUN_NUMBER" --latest
+          echo "KE
