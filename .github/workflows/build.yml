@@ -1593,7 +1593,7 @@ jobs:
                   tts = TextToSpeech(c) { status ->
                       val t = tts ?: return@TextToSpeech
                       if (status != TextToSpeech.SUCCESS) return@TextToSpeech
-                      if (text.any { it in '\u0D00'..'\u0D7F' }) t.language = Locale("ml", "IN")
+                      if (text.any { it in '\u0D00'..'\u0D7F' }) t.setLanguage(Locale("ml", "IN"))
                       t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                           override fun onStart(id: String?) {}
                           override fun onDone(id: String?) { t.shutdown() }
@@ -1614,6 +1614,227 @@ jobs:
           p.write_text(s[:m.end()]+'\n        MorningNotes.watch(this)'+s[m.end():])
           edit(J/'Live.kt',"read the whole result.","read the whole result. When the user asks to be reminded tomorrow without giving a time, call phone_action with 'remind tomorrow' followed by what they said.")
           MORNPY
+      - name: Add find my phone and start reminder
+        run: |
+          python3 - <<'FINDPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'FindPhone.kt').write_text('''package com.nova.assistant
+
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.media.AudioAttributes
+          import android.media.AudioManager
+          import android.media.RingtoneManager
+          import android.os.Handler
+          import android.os.Looper
+
+          object FindPhone {
+              private val ASK = Regex("where are you|nova evide|nova evida|evideya|phone evide|find my phone|നോവ എവിടെ")
+              private var ringing = false
+
+              fun command(c: Context, raw: String): String? {
+                  if (!ASK.containsMatchIn(raw.lowercase())) return null
+                  ring(c)
+                  return "I am here!"
+              }
+
+              /** Plays the alarm sound at full volume for 8 seconds, then puts the volume back. */
+              fun ring(context: Context) {
+                  val c = context.applicationContext
+                  Handler(Looper.getMainLooper()).post {
+                      if (ringing) return@post
+                      val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) ?: return@post
+                      val tone = RingtoneManager.getRingtone(c, uri) ?: return@post
+                      val audio = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      val old = audio.getStreamVolume(AudioManager.STREAM_ALARM)
+                      ringing = true
+                      try { audio.setStreamVolume(AudioManager.STREAM_ALARM, audio.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0) } catch (e: SecurityException) {}
+                      tone.audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+                      tone.play()
+                      Handler(Looper.getMainLooper()).postDelayed({
+                          tone.stop()
+                          try { audio.setStreamVolume(AudioManager.STREAM_ALARM, old, 0) } catch (e: SecurityException) {}
+                          ringing = false
+                      }, 8000)
+                  }
+              }
+          }
+
+          /** Android does not let the microphone start by itself after a restart, so ask for one tap. */
+          class NovaBootReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+                  val manager = context.getSystemService(NotificationManager::class.java)
+                  manager.createNotificationChannel(NotificationChannel("nova_boot", "Start NOVA", NotificationManager.IMPORTANCE_HIGH))
+                  val open = PendingIntent.getActivity(
+                      context, 1, Intent(context, MainActivity::class.java),
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val note = android.app.Notification.Builder(context, "nova_boot")
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .setContentTitle("NOVA is off")
+                      .setContentText("Tap to start NOVA")
+                      .setContentIntent(open)
+                      .setAutoCancel(true)
+                      .build()
+                  try { manager.notify(4711, note) } catch (e: SecurityException) {}
+              }
+          }
+          ''')
+          a='        NovaTasks.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'        FindPhone.command(c, raw)?.let { return fin(it) }\n'+a)
+          W=J/'WakeWord.kt'
+          edit(W,'val stream = k.createStream(variants(word(c)).joinToString("/") { tokens(it) })','val keys = (variants(word(c)) + "nova where are you" + "nova evide").joinToString("/") { tokens(it) }\n                var stream = k.createStream(keys)')
+          edit(W,'''                        if (k.getResult(stream).keyword.isNotBlank()) {
+                                      hit = true''','''                        val got = k.getResult(stream).keyword.uppercase().replace("▁", "").replace(" ", "")
+                                  if (got.contains("WHERE") || got.contains("EVIDE")) {
+                                      FindPhone.ring(c)
+                                      stream.release()
+                                      stream = k.createStream(keys)
+                                      break
+                                  }
+                                  if (got.isNotBlank()) {
+                                      hit = true''')
+          edit(J/'Live.kt',"followed by what they said.","followed by what they said. When the user asks where you are or to find the phone, call phone_action with 'where are you'.")
+          edit(M/'AndroidManifest.xml','</application>','''    <receiver android:name=".NovaBootReceiver" android:exported="false">
+                      <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
+                  </receiver>
+              </application>''')
+          FINDPY
+      - name: Add weather birthdays night and camera
+        run: |
+          python3 - <<'DAILYPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'Daily.kt').write_text(r'''package com.nova.assistant
+
+          import android.content.Context
+          import android.content.Intent
+          import android.media.AudioManager
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.net.URLEncoder
+          import java.util.Calendar
+
+          object Daily {
+              private val CITY = Regex("^(?:my city is|set my city (?:to|as)|ente (?:sthalam|city))\\s+(.+)$")
+              private val WEATHER = Regex("\\bweather\\b|kaalavastha|കാലാവസ്ഥ|mazha pey|will it rain|മഴ പെയ്യ")
+              private val BIRTHDAY = Regex("birthday|pirannal|പിറന്നാൾ")
+              private val NIGHT = Regex("^(good ?night|gud ?night|shubharathri|ശുഭരാത്രി)( nova)?$")
+              private val LOOK = Regex("^(what is this|what's this|ithu? ?entha(a|anu|aanu)?|ഇത് എന്താ(ണ്)?)$")
+              private val MONTHS = listOf("january", "february", "march", "april", "may", "june",
+                  "july", "august", "september", "october", "november", "december")
+
+              private fun prefs(c: Context) = c.getSharedPreferences("nova_daily", Context.MODE_PRIVATE)
+
+              fun command(c: Context, raw: String): String? {
+                  val t = raw.trim().lowercase().trimEnd('.', '!', '?')
+                  CITY.find(t)?.let {
+                      prefs(c).edit().putString("city", it.groupValues[1].trim()).apply()
+                      return "Okay, your city is " + it.groupValues[1].trim() + "."
+                  }
+                  if (BIRTHDAY.containsMatchIn(t)) birthday(c, t)?.let { return it }
+                  if (WEATHER.containsMatchIn(t)) {
+                      val tomorrow = Regex("tomorrow|\\bnaa?le\\b|നാളെ").containsMatchIn(t)
+                      return weather(c, if (tomorrow) 1 else 0).ifBlank { "Say: my city is, and your city name. Then ask again. It also needs internet." }
+                  }
+                  if (NIGHT.containsMatchIn(t)) {
+                      val audio = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 5, 0) } catch (e: SecurityException) {}
+                      return "Good night! I turned the volume down. " + MorningNotes.peek(c)
+                  }
+                  if (LOOK.containsMatchIn(t)) {
+                      return try {
+                          c.startActivity(Intent(c, ChatActivity::class.java).putExtra("look", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                          "Take a photo, then press send."
+                      } catch (e: Exception) { "Open NOVA chat and take a photo." }
+                  }
+                  return null
+              }
+
+              private fun birthday(c: Context, t: String): String? {
+                  val all = prefs(c).getStringSet("birthdays", emptySet()) ?: emptySet()
+                  val month = MONTHS.indexOfFirst { Regex("\\b$it\\b").containsMatchIn(t) }
+                  val day = Regex("\\b(\\d{1,2})(st|nd|rd|th)?\\b").find(t)?.groupValues?.get(1)?.toInt()
+                  if (month < 0 || day == null || day !in 1..31) return null
+                  val name = t.replace(BIRTHDAY, " ")
+                      .replace(Regex("\\b(remember|remind|me|that|is|on|my|save|add|${MONTHS[month]}|\\d{1,2}(st|nd|rd|th)?)\\b|'s|ormmipikk\\w*|ormipikk\\w*"), " ")
+                      .trim().replace(Regex("\\s+"), " ")
+                  if (name.isBlank()) return "Say the name too, like: amma birthday March 5."
+                  prefs(c).edit().putStringSet("birthdays", all + "${month + 1}-$day|$name").apply()
+                  return "Saved. I will remind you about $name's birthday every year."
+              }
+
+              fun birthdaysToday(c: Context): String {
+                  val now = Calendar.getInstance()
+                  val key = "${now.get(Calendar.MONTH) + 1}-${now.get(Calendar.DAY_OF_MONTH)}"
+                  val names = (prefs(c).getStringSet("birthdays", emptySet()) ?: emptySet())
+                      .filter { it.substringBefore('|') == key }.map { it.substringAfter('|') }
+                  return if (names.isEmpty()) "" else "Today is the birthday of " + names.joinToString(" and ") + "."
+              }
+
+              /** Uses the free Open-Meteo service. Blank if no city or no internet. */
+              fun weather(c: Context, offset: Int): String {
+                  val city = prefs(c).getString("city", "") ?: ""
+                  if (city.isBlank()) return ""
+                  return try {
+                      val place = get("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + URLEncoder.encode(city, "UTF-8"))
+                          .getJSONArray("results").getJSONObject(0)
+                      val daily = get("https://api.open-meteo.com/v1/forecast?latitude=" + place.getDouble("latitude") +
+                          "&longitude=" + place.getDouble("longitude") +
+                          "&daily=temperature_2m_max,precipitation_probability_max&timezone=auto&forecast_days=2").getJSONObject("daily")
+                      val max = daily.getJSONArray("temperature_2m_max").getDouble(offset).toInt()
+                      val rain = daily.getJSONArray("precipitation_probability_max").getInt(offset)
+                      (if (offset == 0) "Today" else "Tomorrow") + " in $city: up to $max degrees, $rain percent chance of rain."
+                  } catch (e: Exception) { "" }
+              }
+
+              private fun get(url: String): JSONObject {
+                  val h = URL(url).openConnection() as HttpURLConnection
+                  h.connectTimeout = 5000
+                  h.readTimeout = 5000
+                  return try { JSONObject(h.inputStream.bufferedReader().readText()) } finally { h.disconnect() }
+              }
+          }
+          ''')
+          edit(J/'MorningNotes.kt','    /** Greets on the first unlock','''    fun peek(c: Context): String {
+                  val due = (prefs(c).getStringSet("notes", emptySet()) ?: emptySet()).map { it.substringAfter('|') }
+                  return if (due.isEmpty()) "" else "For tomorrow: " + due.joinToString(". ")
+              }
+
+              /** Greets on the first unlock''')
+          edit(J/'MorningNotes.kt','speak(c.applicationContext, "Good morning! " + take(c))','''val app = c.applicationContext
+                          val main = android.os.Handler(android.os.Looper.getMainLooper())
+                          Thread {
+                              val text = listOf("Good morning!", Daily.birthdaysToday(app), Daily.weather(app, 0), take(app))
+                                  .filter { it.isNotBlank() }.joinToString(" ")
+                              main.post { speak(app, text) }
+                          }.start()''')
+          edit(J/'Brain.kt','(parts + MorningNotes.take(c))','(parts + Daily.birthdaysToday(c) + Daily.weather(c, 0) + MorningNotes.take(c))')
+          a='        FindPhone.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'        Daily.command(c, raw)?.let { return fin(it) }\n'+a)
+          edit(J/'ChatActivity.kt','val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) openCamera() }\n','''val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) openCamera() }
+              LaunchedEffect(Unit) {
+                  val activity = c as? android.app.Activity
+                  if (activity?.intent?.getBooleanExtra("look", false) == true) {
+                      activity.intent.removeExtra("look")
+                      text = "What is this? Reply in Manglish."
+                      perm.launch(android.Manifest.permission.CAMERA)
+                  }
+              }
+          ''')
+          edit(J/'Live.kt',"call phone_action with 'where are you'.","call phone_action with 'where are you'. For weather, call phone_action with 'weather today' or 'weather tomorrow'. When the user names their city, call it with 'my city is' and the city. For a birthday, call it with the name, 'birthday', the month in English and the day number. For good night, call it with 'good night'. When the user asks what this thing in front of them is, call it with 'what is this'.")
+          DAILYPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
