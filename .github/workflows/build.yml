@@ -1446,6 +1446,174 @@ jobs:
           sed -i 's/sammucicbot/JohnDurjd/g' "${f%/*}/NovaSettings.kt"
           # Show the contact in About as a filled button
           sed -i '/Text("Telegram: @JohnDurjd")/ { s/material3\.TextButton(/material3.Button(/; s/Text("Telegram: @JohnDurjd")/Text("Contact: @JohnDurjd")/; }' "$f"
+      - name: Add good morning and widget
+        run: |
+          python3 - <<'WIDPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          def put(p,s): p.parent.mkdir(parents=True,exist_ok=True); p.write_text(s)
+
+          a='        NovaBattery.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'''        if (Regex("^(good ?morning|gud ?morning|suprabhatham|സുപ്രഭാതം)( nova)?$").containsMatchIn(t)) {
+                      val parts = listOf("datetime", "battery", "notifications").map {
+                          try { Actions.run(c, it, JSONObject()) } catch (e: Exception) { "" }
+                      }
+                      return Result("Good morning! " + parts.filter { it.isNotBlank() }.joinToString(" "))
+                  }
+          '''+a)
+          edit(J/'Live.kt',"followed by the words.\"","followed by the words. When the user says good morning, call phone_action with 'good morning' and read the whole result.\"")
+
+          put(J/'NovaWidget.kt','''package com.nova.assistant
+
+          import android.app.PendingIntent
+          import android.appwidget.AppWidgetManager
+          import android.appwidget.AppWidgetProvider
+          import android.content.Context
+          import android.content.Intent
+          import android.widget.RemoteViews
+
+          class NovaWidget : AppWidgetProvider() {
+              override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+                  val open = PendingIntent.getActivity(
+                      context, 0, Intent(context, MainActivity::class.java),
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+                  for (id in ids) {
+                      val views = RemoteViews(context.packageName, R.layout.nova_widget)
+                      views.setOnClickPendingIntent(R.id.nova_widget_orb, open)
+                      manager.updateAppWidget(id, views)
+                  }
+              }
+          }
+          ''')
+          put(M/'res/drawable/nova_widget_orb.xml','''<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+              <solid android:color="#000000" />
+              <stroke android:width="3dp" android:color="#FFFFFF" />
+          </shape>
+          ''')
+          put(M/'res/layout/nova_widget.xml','''<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent">
+              <TextView
+                  android:id="@+id/nova_widget_orb"
+                  android:layout_width="64dp"
+                  android:layout_height="64dp"
+                  android:layout_gravity="center"
+                  android:gravity="center"
+                  android:background="@drawable/nova_widget_orb"
+                  android:text="NOVA"
+                  android:textColor="#FFFFFF"
+                  android:textSize="13sp"
+                  android:textStyle="bold" />
+          </FrameLayout>
+          ''')
+          put(M/'res/xml/nova_widget_info.xml','''<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="64dp"
+              android:minHeight="64dp"
+              android:updatePeriodMillis="0"
+              android:initialLayout="@layout/nova_widget"
+              android:widgetCategory="home_screen" />
+          ''')
+          edit(M/'AndroidManifest.xml','</application>','''    <receiver android:name=".NovaWidget" android:exported="false" android:label="NOVA">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                      </intent-filter>
+                      <meta-data android:name="android.appwidget.provider" android:resource="@xml/nova_widget_info" />
+                  </receiver>
+              </application>''')
+          WIDPY
+      - name: Add morning greeting and tomorrow reminders
+        run: |
+          python3 - <<'MORNPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'MorningNotes.kt').write_text(r'''package com.nova.assistant
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.speech.tts.TextToSpeech
+          import android.speech.tts.UtteranceProgressListener
+          import java.text.SimpleDateFormat
+          import java.util.Calendar
+          import java.util.Date
+          import java.util.Locale
+
+          object MorningNotes {
+              private val TOMORROW = Regex("tomorrow|\\bnaa?le\\b|നാളെ")
+              private val REMIND = Regex("remind|orm+ip|ഓർമ")
+              private var registered = false
+
+              private fun prefs(c: Context) = c.getSharedPreferences("nova_morning", Context.MODE_PRIVATE)
+              private fun day(offset: Int): String {
+                  val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, offset) }
+                  return SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(cal.timeInMillis))
+              }
+
+              /** Saves "remind me tomorrow ..." without a clock time. Returns null for anything else. */
+              fun command(c: Context, raw: String): String? {
+                  val t = raw.lowercase()
+                  if (!TOMORROW.containsMatchIn(t) || !REMIND.containsMatchIn(t) || t.any { it.isDigit() }) return null
+                  val old = prefs(c).getStringSet("notes", emptySet()) ?: emptySet()
+                  prefs(c).edit().putStringSet("notes", old + (day(1) + "|" + raw.trim())).apply()
+                  return "Okay, I will remind you tomorrow morning."
+              }
+
+              /** Reads the notes due today or earlier, then removes them. */
+              fun take(c: Context): String {
+                  val all = prefs(c).getStringSet("notes", emptySet()) ?: emptySet()
+                  val today = day(0)
+                  val due = all.filter { it.substringBefore('|') <= today }
+                  if (due.isEmpty()) return ""
+                  prefs(c).edit().putStringSet("notes", all - due.toSet()).apply()
+                  return "Your reminders: " + due.sorted().joinToString(". ") { it.substringAfter('|') }
+              }
+
+              /** Greets on the first unlock between 4 and 12 each day. */
+              fun watch(context: Context) {
+                  if (registered) return
+                  registered = true
+                  context.applicationContext.registerReceiver(object : BroadcastReceiver() {
+                      override fun onReceive(c: Context, i: Intent) {
+                          val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                          if (hour !in 4..11 || prefs(c).getString("greeted", "") == day(0)) return
+                          prefs(c).edit().putString("greeted", day(0)).apply()
+                          speak(c.applicationContext, "Good morning! " + take(c))
+                      }
+                  }, IntentFilter(Intent.ACTION_USER_PRESENT))
+              }
+
+              private fun speak(c: Context, text: String) {
+                  var tts: TextToSpeech? = null
+                  tts = TextToSpeech(c) { status ->
+                      val t = tts ?: return@TextToSpeech
+                      if (status != TextToSpeech.SUCCESS) return@TextToSpeech
+                      if (text.any { it in '\u0D00'..'\u0D7F' }) t.language = Locale("ml", "IN")
+                      t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                          override fun onStart(id: String?) {}
+                          override fun onDone(id: String?) { t.shutdown() }
+                          @Deprecated("Deprecated in Java")
+                          override fun onError(id: String?) { t.shutdown() }
+                      })
+                      t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "morning")
+                  }
+              }
+          }
+          ''')
+          a='        NovaTasks.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'        MorningNotes.command(c, raw)?.let { return fin(it) }\n'+a)
+          edit(J/'Brain.kt','return Result("Good morning! " + parts.filter { it.isNotBlank() }.joinToString(" "))','return Result("Good morning! " + (parts + MorningNotes.take(c)).filter { it.isNotBlank() }.joinToString(" "))')
+          p=J/'ListenService.kt'; s=p.read_text()
+          import re
+          m=re.search(r'override fun onStartCommand\([^{]*\{',s); assert m, 'onStartCommand not found'
+          p.write_text(s[:m.end()]+'\n        MorningNotes.watch(this)'+s[m.end():])
+          edit(J/'Live.kt',"read the whole result.","read the whole result. When the user asks to be reminded tomorrow without giving a time, call phone_action with 'remind tomorrow' followed by what they said.")
+          MORNPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
