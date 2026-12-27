@@ -2327,6 +2327,99 @@ jobs:
                   </activity>
               </application>''')
           HELPPY
+      - name: Add morning weather notification
+        run: |
+          python3 - <<'WXPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'WeatherNote.kt').write_text(r'''package com.nova.assistant
+
+          import android.app.AlarmManager
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import java.util.Calendar
+
+          object WeatherNote {
+              private fun prefs(c: Context) = c.getSharedPreferences("nova_calls", Context.MODE_PRIVATE)
+
+              /** Books the next 7 AM, or cancels it when the switch is off. */
+              fun plan(context: Context) {
+                  val c = context.applicationContext
+                  val pending = PendingIntent.getBroadcast(c, 7001, Intent(c, WeatherReceiver::class.java),
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  val alarms = c.getSystemService(AlarmManager::class.java)
+                  if (!prefs(c).getBoolean("weather", false)) { alarms.cancel(pending); return }
+                  val at = Calendar.getInstance().apply {
+                      set(Calendar.HOUR_OF_DAY, 7)
+                      set(Calendar.MINUTE, 0)
+                      set(Calendar.SECOND, 0)
+                      if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
+                  }.timeInMillis
+                  alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+              }
+
+              fun show(context: Context) {
+                  val c = context.applicationContext
+                  val text = Daily.weather(c, 0)
+                  if (text.isBlank()) return
+                  val manager = c.getSystemService(NotificationManager::class.java)
+                  manager.createNotificationChannel(NotificationChannel("nova_weather", "Morning weather", NotificationManager.IMPORTANCE_DEFAULT))
+                  val open = PendingIntent.getActivity(c, 2, Intent(c, MainActivity::class.java),
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  val note = Notification.Builder(c, "nova_weather")
+                      .setSmallIcon(android.R.drawable.ic_menu_compass)
+                      .setContentTitle("Good morning")
+                      .setContentText(text)
+                      .setStyle(Notification.BigTextStyle().bigText(text))
+                      .setContentIntent(open)
+                      .setAutoCancel(true)
+                      .build()
+                  try { manager.notify(4712, note) } catch (e: SecurityException) {}
+              }
+
+              fun command(c: Context, t: String): String? {
+                  if (t != "weather notification on" && t != "weather notification off") return null
+                  val on = t.endsWith(" on")
+                  prefs(c).edit().putBoolean("weather", on).apply()
+                  plan(c)
+                  if (!on) return "Weather notification is off."
+                  Thread { show(c) }.start()
+                  return "Weather notification will come at 7 AM. Set your city first if you have not."
+              }
+          }
+
+          class WeatherReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  WeatherNote.plan(context)
+                  val pending = goAsync()
+                  Thread { try { WeatherNote.show(context) } finally { pending.finish() } }.start()
+              }
+          }
+          ''')
+          a='        if (t == "help" || t == "nova help") {'
+          edit(J/'Brain.kt',a,'        WeatherNote.command(c, t)?.let { return fin(it) }\n'+a)
+          edit(J/'FindPhone.kt','if (intent.action != Intent.ACTION_BOOT_COMPLETED) return\n','if (intent.action != Intent.ACTION_BOOT_COMPLETED) return\n        WeatherNote.plan(context)\n')
+          edit(J/'HelpActivity.kt','        button(page, "Back up my data")','        toggle(page, "Weather notification at 7 AM", "nova_calls", "weather", false)\n        button(page, "Back up my data")')
+          edit(J/'HelpActivity.kt','if (key == "sms" && on)','if (key == "weather") WeatherNote.plan(this@HelpActivity)\n                if (key == "sms" && on)')
+          edit(J/'Live.kt',"For good night, call it with 'good night'.","For good night, call it with 'good night'. For the daily weather notification use 'weather notification on' or 'weather notification off'.")
+          edit(M/'AndroidManifest.xml','</application>','    <receiver android:name=".WeatherReceiver" android:exported="false" />\n    </application>')
+          WXPY
+      - name: Add NOVA Help to settings
+        run: |
+          python3 - <<'ROWPY'
+          import pathlib
+          p=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/NovaSettings.kt'); s=p.read_text()
+          a='        Group("ABOUT") {\n'
+          assert a in s, 'ABOUT group not found'
+          p.write_text(s.replace(a, a+'            Item("\\u2753", "NOVA Help", onClick = { go(Intent(c, HelpActivity::class.java)) })\n', 1))
+          ROWPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
