@@ -2784,6 +2784,311 @@ jobs:
           edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. When the user says 'translator mode', ask which two languages, then only speak the translation of what you hear into the other language until they say stop translator. When the user asks for music by mood, choose a fitting search such as 'relaxing Malayalam songs' and play it on YouTube with your existing command.")
           edit(J/'HelpActivity.kt','Bubble: bubble on, bubble off\n','Bubble: bubble on, bubble off\nLive mode also: translator mode, stop translator, play songs for my mood\n')
           MTPY
+      - name: Add chat history
+        run: |
+          python3 - <<'HISTPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'HistoryActivity.kt').write_text(r'''package com.nova.assistant
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.os.Bundle
+          import android.widget.ArrayAdapter
+          import android.widget.ListView
+          import android.widget.Toast
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          /** Keeps the text of the last 30 chats on the phone. Photos are not saved. */
+          object History {
+              private var current = 0L
+
+              private fun prefs(c: Context) = c.getSharedPreferences("nova_history", Context.MODE_PRIVATE)
+
+              fun all(c: Context): List<JSONObject> {
+                  val array = JSONArray(prefs(c).getString("chats", "[]"))
+                  return (0 until array.length()).map { array.getJSONObject(it) }
+              }
+
+              fun save(c: Context, lines: List<Pair<Boolean, String>>) {
+                  if (lines.isEmpty()) { current = 0L; return }
+                  if (current == 0L) current = System.currentTimeMillis()
+                  val text = lines.joinToString("\n\n") { (if (it.first) "You: " else "NOVA: ") + it.second }
+                  val title = lines.first().second.take(40)
+                  val chat = JSONObject().put("id", current).put("title", title).put("text", text)
+                  val chats = (listOf(chat) + all(c).filter { it.getLong("id") != current }).take(30)
+                  prefs(c).edit().putString("chats", JSONArray(chats).toString()).apply()
+              }
+
+              fun delete(c: Context) {
+                  current = 0L
+                  prefs(c).edit().clear().apply()
+              }
+          }
+
+          class HistoryActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  show()
+              }
+
+              private fun show() {
+                  val chats = History.all(this)
+                  val format = SimpleDateFormat("d MMM h:mm a", Locale.US)
+                  val rows = chats.map { format.format(Date(it.getLong("id"))) + "\n" + it.getString("title") }
+                  val list = ListView(this)
+                  list.fitsSystemWindows = true
+                  list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
+                      if (rows.isEmpty()) listOf("No old chats yet") else rows + "Delete all chats")
+                  list.setOnItemClickListener { _, _, position, _ ->
+                      if (position < chats.size) {
+                          AlertDialog.Builder(this).setMessage(chats[position].getString("text"))
+                              .setPositiveButton("Close", null).show()
+                      } else if (chats.isNotEmpty()) {
+                          AlertDialog.Builder(this).setMessage("Delete all old chats?")
+                              .setPositiveButton("Delete") { _, _ ->
+                                  History.delete(this)
+                                  Toast.makeText(this, "Deleted", Toast.LENGTH_SHORT).show()
+                                  show()
+                              }
+                              .setNegativeButton("Cancel", null).show()
+                      }
+                  }
+                  setContentView(list)
+              }
+          }
+          ''')
+          C=J/'ChatActivity.kt'
+          edit(C,'TextButton(onClick = { PhotoChat.log.clear() }, enabled = !PhotoChat.busy) { Text("New chat") }','''androidx.compose.foundation.layout.Row {
+                          TextButton(onClick = { c.startActivity(android.content.Intent(c, HistoryActivity::class.java)) }) { Text("History") }
+                          TextButton(onClick = { PhotoChat.log.clear(); History.save(c, emptyList()) }, enabled = !PhotoChat.busy) { Text("New chat") }
+                      }''')
+          edit(C,'    LaunchedEffect(Unit) {\n        val activity = c as? android.app.Activity','''    LaunchedEffect(PhotoChat.log.size, PhotoChat.busy) {
+                  if (PhotoChat.log.isNotEmpty()) History.save(c, PhotoChat.log.map { it.mine to it.text })
+              }
+              LaunchedEffect(Unit) {
+                  val activity = c as? android.app.Activity''')
+          edit(M/'AndroidManifest.xml','</application>','''    <activity android:name=".HistoryActivity" android:label="Old chats" android:exported="false"
+                      android:theme="@android:style/Theme.Material.NoActionBar" />
+              </application>''')
+          HISTPY
+      - name: Add web search switch
+        run: |
+          python3 - <<'WEBPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          # off by default: if a model or key rejects search, Live voice must keep working
+          edit(J/'Live.kt','.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(fn)))))','''.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(fn))).also {
+                          if (c.getSharedPreferences("nova_calls", Context.MODE_PRIVATE).getBoolean("search", false)) {
+                              it.put(JSONObject().put("googleSearch", JSONObject()))
+                          }
+                      }))''')
+          edit(J/'HelpActivity.kt','        button(page, "Back up my data")','        toggle(page, "Web search in Live voice (restart listening)", "nova_calls", "search", false)\n        button(page, "Back up my data")')
+          WEBPY
+      - name: Add PDF reading in chat
+        run: |
+          python3 - <<'PDFPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'PdfPages.kt').write_text(r'''package com.nova.assistant
+
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.pdf.PdfRenderer
+          import android.net.Uri
+
+          /** Draws the first 3 pages of a PDF into one picture, so the chat can send it like a photo. */
+          object PdfPages {
+              fun load(c: Context, uri: Uri): Bitmap? = try {
+                  c.contentResolver.openFileDescriptor(uri, "r")?.use { file ->
+                      PdfRenderer(file).use { pdf ->
+                          val width = 900
+                          val pages = (0 until minOf(3, pdf.pageCount)).map { i ->
+                              pdf.openPage(i).use { page ->
+                                  val bitmap = Bitmap.createBitmap(width, width * page.height / page.width, Bitmap.Config.ARGB_8888)
+                                  bitmap.eraseColor(Color.WHITE)
+                                  page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                  bitmap
+                              }
+                          }
+                          val all = Bitmap.createBitmap(width, pages.sumOf { it.height }, Bitmap.Config.ARGB_8888)
+                          val canvas = Canvas(all)
+                          var top = 0f
+                          for (page in pages) {
+                              canvas.drawBitmap(page, 0f, top, null)
+                              top += page.height
+                          }
+                          all
+                      }
+                  }
+              } catch (e: Exception) { null }
+          }
+          ''')
+          C=J/'ChatActivity.kt'
+          edit(C,'    fun openCamera() {','''    val document = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
+                  if (u != null) {
+                      val pages = PdfPages.load(c, u)
+                      if (pages == null) android.widget.Toast.makeText(c, "Could not open this PDF.", android.widget.Toast.LENGTH_LONG).show()
+                      else {
+                          photo = pages
+                          if (text.isBlank()) text = "Summarise these PDF pages in Manglish."
+                      }
+                  }
+              }
+              fun openCamera() {''')
+          edit(C,'TextButton(onClick = { pick.launch("image/*") }) { Text("Gallery") }','TextButton(onClick = { pick.launch("image/*") }) { Text("Gallery") }\n            TextButton(onClick = { document.launch("application/pdf") }) { Text("PDF") }')
+          PDFPY
+      - name: Add face display and phone controls
+        run: |
+          python3 - <<'HUDPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'Hud.kt').write_text(r'''package com.nova.assistant
+
+          import android.accessibilityservice.AccessibilityService
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.os.BatteryManager
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.Gravity
+          import android.view.WindowManager
+          import android.widget.LinearLayout
+          import android.widget.TextClock
+          import android.widget.TextView
+
+          object Hud {
+              @Volatile private var mood = ""
+              @Volatile private var moodUntil = 0L
+
+              private fun feel(face: String) {
+                  mood = face
+                  moodUntil = System.currentTimeMillis() + 60_000
+              }
+
+              /** The face follows what was said, then the battery and the hour. */
+              fun face(c: Context): String {
+                  if (System.currentTimeMillis() < moodUntil) return mood
+                  val battery = (c.getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
+                      .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                  val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                  return when {
+                      battery in 1..15 -> "\uD83E\uDEAB"
+                      hour >= 23 || hour < 6 -> "\uD83D\uDE34"
+                      else -> "\uD83D\uDE42"
+                  }
+              }
+
+              fun command(c: Context, t: String): String? {
+                  when {
+                      Regex("thank|good job|super|love|happy|santhosham|adipoli").containsMatchIn(t) -> feel("\uD83D\uDE0A")
+                      Regex("sad|sankadam|tired|ksheenam|bore").containsMatchIn(t) -> feel("\uD83E\uDD7A")
+                      Regex("joke|funny|chiri").containsMatchIn(t) -> feel("\uD83D\uDE02")
+                  }
+                  if (t == "hud on" || t == "always on display") {
+                      return try {
+                          c.startActivity(Intent(c, HudActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                          "Display is on. Touch it to close."
+                      } catch (e: Exception) { "Open NOVA first, then say hud on." }
+                  }
+                  val action = when (t) {
+                      "recent apps", "show recent apps" -> AccessibilityService.GLOBAL_ACTION_RECENTS
+                      "open notification panel", "notification panel" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+                      "quick settings", "open quick settings" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+                      "power menu", "open power menu" -> AccessibilityService.GLOBAL_ACTION_POWER_DIALOG
+                      else -> return null
+                  }
+                  val service = NovaAccessibilityService.inst ?: return "Turn on NOVA in accessibility settings first."
+                  return if (service.performGlobalAction(action)) "Done." else "That did not work."
+              }
+          }
+
+          class HudActivity : Activity() {
+              private val handler = Handler(Looper.getMainLooper())
+              private lateinit var face: TextView
+              private lateinit var info: TextView
+              private var step = 0
+
+              private val tick = object : Runnable {
+                  override fun run() {
+                      face.text = Hud.face(this@HudActivity)
+                      val battery = (getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
+                          .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                      info.text = "NOVA  \u00B7  $battery%"
+                      step = (step + 1) % 7
+                      (face.parent as LinearLayout).translationY = (step - 3) * 12f
+                      handler.postDelayed(this, 10_000)
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  window.attributes = window.attributes.apply { screenBrightness = 0.08f }
+                  val page = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setBackgroundColor(Color.BLACK)
+                      setOnClickListener { finish() }
+                  }
+                  page.addView(TextClock(this).apply {
+                      format12Hour = "h:mm"
+                      format24Hour = "HH:mm"
+                      textSize = 64f
+                      gravity = Gravity.CENTER
+                      setTextColor(Color.WHITE)
+                  })
+                  page.addView(TextClock(this).apply {
+                      format12Hour = "EEE, d MMM"
+                      format24Hour = "EEE, d MMM"
+                      textSize = 18f
+                      gravity = Gravity.CENTER
+                      setTextColor(Color.GRAY)
+                  })
+                  face = TextView(this).apply { textSize = 72f; gravity = Gravity.CENTER; setPadding(0, 48, 0, 24) }
+                  info = TextView(this).apply { textSize = 15f; gravity = Gravity.CENTER; setTextColor(Color.GRAY) }
+                  page.addView(face)
+                  page.addView(info)
+                  setContentView(page)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  handler.post(tick)
+              }
+
+              override fun onPause() {
+                  handler.removeCallbacks(tick)
+                  super.onPause()
+              }
+          }
+          ''')
+          a='        if (t == "help" || t == "nova help") {'
+          edit(J/'Brain.kt',a,'        Hud.command(c, t)?.let { return fin(it) }\n'+a)
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. For the always-on screen use 'hud on'. Other phone controls: 'recent apps', 'notification panel', 'quick settings', 'power menu'. When the user sounds happy or sad, you may call it with 'happy' or 'sad' once to change your face.")
+          edit(J/'HelpActivity.kt','Bubble: bubble on, bubble off\n','Bubble: bubble on, bubble off\nDisplay: hud on\nPhone: back, home, recent apps, notification panel, quick settings, power menu, lock, screenshot\n')
+          edit(M/'AndroidManifest.xml','</application>','''    <activity android:name=".HudActivity" android:exported="false" android:excludeFromRecents="true"
+                      android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+              </application>''')
+          HUDPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
