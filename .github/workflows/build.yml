@@ -2958,7 +2958,7 @@ jobs:
           M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
           def edit(p,old,new):
               s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
-          (J/'Hud.kt').write_text(r'''package com.nova.assistant
+          (J/'NovaHud.kt').write_text(r'''package com.nova.assistant
 
           import android.accessibilityservice.AccessibilityService
           import android.app.Activity
@@ -2975,7 +2975,7 @@ jobs:
           import android.widget.TextClock
           import android.widget.TextView
 
-          object Hud {
+          object NovaHud {
               @Volatile private var mood = ""
               @Volatile private var moodUntil = 0L
 
@@ -3029,7 +3029,7 @@ jobs:
 
               private val tick = object : Runnable {
                   override fun run() {
-                      face.text = Hud.face(this@HudActivity)
+                      face.text = NovaHud.face(this@HudActivity)
                       val battery = (getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
                           .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                       info.text = "NOVA  \u00B7  $battery%"
@@ -3082,13 +3082,83 @@ jobs:
           }
           ''')
           a='        if (t == "help" || t == "nova help") {'
-          edit(J/'Brain.kt',a,'        Hud.command(c, t)?.let { return fin(it) }\n'+a)
+          edit(J/'Brain.kt',a,'        NovaHud.command(c, t)?.let { return fin(it) }\n'+a)
           edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. For the always-on screen use 'hud on'. Other phone controls: 'recent apps', 'notification panel', 'quick settings', 'power menu'. When the user sounds happy or sad, you may call it with 'happy' or 'sad' once to change your face.")
           edit(J/'HelpActivity.kt','Bubble: bubble on, bubble off\n','Bubble: bubble on, bubble off\nDisplay: hud on\nPhone: back, home, recent apps, notification panel, quick settings, power menu, lock, screenshot\n')
           edit(M/'AndroidManifest.xml','</application>','''    <activity android:name=".HudActivity" android:exported="false" android:excludeFromRecents="true"
                       android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
               </application>''')
           HUDPY
+      - name: Add more phone controls
+        run: |
+          python3 - <<'PCPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'PhoneExtra.kt').write_text(r'''package com.nova.assistant
+
+          import android.accessibilityservice.AccessibilityService
+          import android.app.NotificationManager
+          import android.content.Context
+          import android.content.Intent
+          import android.media.AudioManager
+          import android.net.Uri
+          import android.provider.Settings
+
+          object PhoneExtra {
+              fun command(c: Context, t: String): String? = when (t) {
+                  "silent mode", "silent aakk" -> ringer(c, AudioManager.RINGER_MODE_SILENT, "Phone is on silent.")
+                  "vibrate mode" -> ringer(c, AudioManager.RINGER_MODE_VIBRATE, "Phone is on vibrate.")
+                  "normal mode", "ringer on" -> ringer(c, AudioManager.RINGER_MODE_NORMAL, "Ringer is on.")
+                  "rotate on" -> rotate(c, 1)
+                  "rotate off" -> rotate(c, 0)
+                  "split screen" -> NovaAccessibilityService.inst?.let {
+                      if (it.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)) "Done." else "That did not work."
+                  } ?: "Turn on NOVA in accessibility settings first."
+                  "hotspot", "hotspot settings" -> open(c, Intent(Settings.ACTION_WIRELESS_SETTINGS), "Opening network settings.")
+                  "mobile data", "data settings" -> open(c, Intent(Settings.ACTION_DATA_ROAMING_SETTINGS), "Opening mobile data settings.")
+                  "airplane mode" -> open(c, Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), "Opening airplane mode settings.")
+                  "location settings" -> open(c, Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "Opening location settings.")
+                  "battery saver" -> open(c, Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "Opening battery saver.")
+                  "storage settings" -> open(c, Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS), "Opening storage.")
+                  "open settings" -> open(c, Intent(Settings.ACTION_SETTINGS), "Opening settings.")
+                  else -> null
+              }
+
+              private fun open(c: Context, intent: Intent, say: String): String = try {
+                  c.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  say
+              } catch (e: Exception) { "I could not open that." }
+
+              private fun ringer(c: Context, mode: Int, say: String): String {
+                  val notifications = c.getSystemService(NotificationManager::class.java)
+                  if (!notifications.isNotificationPolicyAccessGranted) {
+                      return open(c, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS), "Allow Do Not Disturb access for NOVA, then say it again.")
+                  }
+                  (c.getSystemService(Context.AUDIO_SERVICE) as AudioManager).ringerMode = mode
+                  return say
+              }
+
+              private fun rotate(c: Context, on: Int): String {
+                  if (!Settings.System.canWrite(c)) {
+                      return open(c, Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + c.packageName)),
+                          "Allow modify system settings, then say it again.")
+                  }
+                  Settings.System.putInt(c.contentResolver, Settings.System.ACCELEROMETER_ROTATION, on)
+                  return if (on == 1) "Auto rotate is on." else "Auto rotate is off."
+              }
+          }
+          ''')
+          a='        if (t == "help" || t == "nova help") {'
+          edit(J/'Brain.kt',a,'        PhoneExtra.command(c, t)?.let { return fin(it) }\n'+a)
+          m=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/AndroidManifest.xml')
+          for p in ['ACCESS_NOTIFICATION_POLICY','WRITE_SETTINGS']:
+              if 'android.permission.'+p not in m.read_text():
+                  edit(m,'<application','<uses-permission android:name="android.permission.%s" />\n    <application' % p)
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. More phone controls, say exactly: 'silent mode', 'vibrate mode', 'normal mode', 'rotate on', 'rotate off', 'split screen', 'hotspot', 'mobile data', 'airplane mode', 'location settings', 'battery saver', 'storage settings', 'open settings'.")
+          edit(J/'HelpActivity.kt','power menu, lock, screenshot\n','power menu, lock, screenshot\nMore: silent mode, vibrate mode, normal mode, rotate on, rotate off, split screen, hotspot, mobile data, airplane mode, location settings, battery saver\n')
+          PCPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
