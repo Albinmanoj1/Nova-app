@@ -1980,6 +1980,195 @@ jobs:
                   }''')
           edit(J/'Live.kt',"For good night, call it with 'good night'.","For good night, call it with 'good night'. For money spent call it with the item, the amount and 'rupees'; to ask totals use 'spent today' or 'spent this month'. For the shopping list use 'add X to my list', 'read my list' or 'clear my list'. For a focus timer use '25 minutes focus'. For a daily reminder include 'every day'; to cancel them use 'stop daily reminders'.")
           LISTPY
+      - name: Add call announce and replies
+        run: |
+          python3 - <<'PHONEPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'Phone2.kt').write_text(r'''package com.nova.assistant
+
+          import android.app.Notification
+          import android.app.RemoteInput
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Bundle
+          import android.service.notification.StatusBarNotification
+
+          object Phone2 {
+              private val REPLY = Regex("^reply\\s*[:,]?\\s+(.+)$", RegexOption.IGNORE_CASE)
+              private var waiting: Pair<String, String>? = null   // notification key, message
+              private var lastCall = 0L
+
+              /** Says who is calling when an incoming call notification appears. */
+              fun announce(c: Context, n: StatusBarNotification) {
+                  val note = n.notification
+                  if (note.category != Notification.CATEGORY_CALL || note.fullScreenIntent == null) return
+                  if (System.currentTimeMillis() - lastCall < 30_000) return
+                  val who = note.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
+                  lastCall = System.currentTimeMillis()
+                  MorningNotes.speak(c.applicationContext, "$who is calling.")
+              }
+
+              fun command(c: Context, raw: String): String? {
+                  val text = raw.trim()
+                  val t = text.lowercase().trimEnd('.', '!', '?')
+
+                  val service = NovaNotificationListener.live
+                  if (t == "send it") {
+                      val (key, message) = waiting ?: return null
+                      waiting = null
+                      val n = service?.activeNotifications?.firstOrNull { it.key == key } ?: return "That message is gone. Not sent."
+                      val action = n.notification.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true } ?: return "I cannot reply to it."
+                      val inputs: Array<RemoteInput> = action.remoteInputs
+                      val data = Bundle()
+                      for (input in inputs) data.putCharSequence(input.resultKey, message)
+                      val intent = Intent()
+                      RemoteInput.addResultsToIntent(inputs, intent, data)
+                      return try { action.actionIntent.send(c, 0, intent); "Sent." } catch (e: Exception) { "Not sent." }
+                  }
+                  val match = REPLY.find(text) ?: return null
+                  if (service == null) return "Turn on notification access for NOVA first."
+                  val last = service.activeNotifications.orEmpty()
+                      .filter { it.packageName.startsWith("com.whatsapp") && it.notification.actions?.any { a -> a.remoteInputs?.isNotEmpty() == true } == true }
+                      .maxByOrNull { it.postTime } ?: return "No WhatsApp message to reply to."
+                  val who = last.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: "them"
+                  val message = match.groupValues[1]
+                  waiting = last.key to message
+                  return "Reply to $who: $message. Say send it."
+              }
+          }
+          ''')
+          edit(J/'MorningNotes.kt','private fun speak(','fun speak(')
+          L=J/'NovaNotificationListener.kt'
+          edit(L,'    companion object {\n        @Volatile var live','''    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+                  if (sbn != null) Phone2.announce(this, sbn)
+              }
+
+              companion object {
+                  @Volatile var live''')
+          a='        NovaTasks.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'        Phone2.command(c, raw)?.let { return fin(it) }\n'+a)
+          edit(J/'Live.kt',"For good night, call it with 'good night'.","For good night, call it with 'good night'. To answer a WhatsApp message call it with 'reply' followed by the exact message, read the result to the user, and call 'send it' only after the user says yes.")
+          PHONEPY
+      - name: Add answer call and missed call message
+        run: |
+          python3 - <<'CALLPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'Calls.kt').write_text(r'''package com.nova.assistant
+
+          import android.Manifest
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.media.AudioManager
+          import android.net.Uri
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.ContactsContract.CommonDataKinds.Phone
+          import android.provider.Settings
+          import android.telecom.TelecomManager
+          import android.telephony.SmsManager
+
+          object Calls {
+              private val ANSWER = Regex("answer (the )?call|attend (the )?call|call edukk|കോൾ എടുക്ക")
+              private var ringingKey: String? = null
+              private var caller = ""
+
+              private fun prefs(c: Context) = c.getSharedPreferences("nova_calls", Context.MODE_PRIVATE)
+              private fun has(c: Context, p: String) = c.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+              fun command(c: Context, raw: String): String? {
+                  val t = raw.trim().lowercase().trimEnd('.', '!', '?')
+                  if (t == "auto message on") {
+                      prefs(c).edit().putBoolean("sms", true).apply()
+                      if (!has(c, Manifest.permission.SEND_SMS)) { settings(c); return "Allow SMS in permissions." }
+                      return "Auto message is on."
+                  }
+                  if (t == "auto message off") {
+                      prefs(c).edit().putBoolean("sms", false).apply()
+                      return "Auto message is off."
+                  }
+                  if (t.startsWith("auto message text ")) {
+                      prefs(c).edit().putString("text", raw.trim().substring(18)).apply()
+                      return "Message saved."
+                  }
+                  return if (ANSWER.containsMatchIn(t)) answer(c) else null
+              }
+
+              @Suppress("DEPRECATION")
+              fun answer(context: Context): String {
+                  val c = context.applicationContext
+                  if (!has(c, Manifest.permission.ANSWER_PHONE_CALLS)) { settings(c); return "Allow phone permission, then try again." }
+                  return try {
+                      (c.getSystemService(Context.TELECOM_SERVICE) as TelecomManager).acceptRingingCall()
+                      Handler(Looper.getMainLooper()).postDelayed({
+                          (c.getSystemService(Context.AUDIO_SERVICE) as AudioManager).isSpeakerphoneOn = true
+                      }, 1500)
+                      "Answering on speaker."
+                  } catch (e: Exception) { "I could not answer the call." }
+              }
+
+              fun ringing(key: String, who: String) {
+                  ringingKey = key
+                  caller = who
+              }
+
+              /** Called when the ringing notification goes away. No active call then means it was not answered. */
+              fun ended(context: Context, key: String) {
+                  if (key != ringingKey) return
+                  ringingKey = null
+                  val c = context.applicationContext
+                  val who = caller
+                  Handler(Looper.getMainLooper()).postDelayed({ reply(c, who) }, 4000)
+              }
+
+              @Suppress("DEPRECATION")
+              private fun reply(c: Context, who: String) {
+                  val audio = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  if (!prefs(c).getBoolean("sms", false) || audio.mode != AudioManager.MODE_NORMAL) return
+                  if (!has(c, Manifest.permission.SEND_SMS) || !has(c, Manifest.permission.READ_CONTACTS)) return
+                  if (System.currentTimeMillis() - prefs(c).getLong("at_$who", 0) < 3_600_000) return
+                  val number = c.contentResolver.query(Phone.CONTENT_URI, arrayOf(Phone.NUMBER), Phone.DISPLAY_NAME + " = ?", arrayOf(who), null)
+                      ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: return
+                  val text = prefs(c).getString("text", null) ?: "Ippo busy aanu, pinne vilikkaam."
+                  try {
+                      SmsManager.getDefault().sendTextMessage(number, null, text, null, null)
+                      prefs(c).edit().putLong("at_$who", System.currentTimeMillis()).apply()
+                  } catch (e: Exception) {}
+              }
+
+              private fun settings(c: Context) {
+                  try {
+                      c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + c.packageName))
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  } catch (e: Exception) {}
+              }
+          }
+          ''')
+          edit(J/'Phone2.kt','        lastCall = System.currentTimeMillis()\n','        lastCall = System.currentTimeMillis()\n        Calls.ringing(n.key, who)\n')
+          edit(J/'NovaNotificationListener.kt','    companion object {\n        @Volatile var live','''    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+                  if (sbn != null) Calls.ended(this, sbn.key)
+              }
+
+              companion object {
+                  @Volatile var live''')
+          a='        NovaTasks.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'        Calls.command(c, raw)?.let { return fin(it) }\n'+a)
+          W=J/'WakeWord.kt'
+          edit(W,'+ "nova evide")','+ "nova evide" + "answer the call" + "call edukku")')
+          edit(W,'if (got.contains("WHERE") || got.contains("EVIDE")) {\n                            FindPhone.ring(c)','''if (got.contains("WHERE") || got.contains("EVIDE") || got.contains("ANSWER") || got.contains("EDUKK")) {
+                                      if (got.contains("ANSWER") || got.contains("EDUKK")) Calls.answer(c) else FindPhone.ring(c)''')
+          edit(J/'Live.kt',"For good night, call it with 'good night'.","For good night, call it with 'good night'. To pick up a ringing call use 'answer the call'. For the automatic SMS on missed calls use 'auto message on', 'auto message off' or 'auto message text' followed by the message.")
+          m=M/'AndroidManifest.xml'
+          for p in ['SEND_SMS','ANSWER_PHONE_CALLS','MODIFY_AUDIO_SETTINGS']:
+              if 'android.permission.'+p not in m.read_text():
+                  edit(m,'<application','<uses-permission android:name="android.permission.%s" />\n    <application' % p)
+          CALLPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
