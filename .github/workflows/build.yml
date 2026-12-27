@@ -1882,6 +1882,104 @@ jobs:
           ''')
           edit(J/'Live.kt',"For good night, call it with 'good night'.","For good night, call it with 'good night'. For every reminder you must call phone_action with 'remind me' followed by the task and the time or 'tomorrow'. Never say a reminder is set unless the result says so; if it asks when, ask the user.")
           REMPY
+      - name: Add expenses list focus and daily reminders
+        run: |
+          python3 - <<'LISTPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'MyLists.kt').write_text(r'''package com.nova.assistant
+
+          import android.content.Context
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          object MyLists {
+              private val MONEY = Regex("(\\d+)\\s*(?:rupees?|rupa|roopa|rs\\b|രൂപ)")
+              private val ASK = Regex("chelav|spent|expenses?\\b|ചെലവ")
+              private val ADD = Regex("^(?:add (.+?) to (?:my |the )?(?:shopping )?list|list ?(?:il|-il)? (.+?) (?:cherkk|add)\\w*)$")
+              private val FOCUS = Regex("(\\d{1,3})\\s*(?:minutes?|mins?)\\s*(?:focus|study)")
+
+              private fun prefs(c: Context) = c.getSharedPreferences("nova_lists", Context.MODE_PRIVATE)
+              private fun now(format: String) = SimpleDateFormat(format, Locale.US).format(Date())
+
+              fun command(c: Context, raw: String): String? {
+                  val t = raw.trim().lowercase().trimEnd('.', '!', '?')
+                  if (t == "stop daily reminders") {
+                      val saved = c.getSharedPreferences("nova_tasks", Context.MODE_PRIVATE)
+                      val daily = Regex("every ?day|daily|d[h]?iva[sz]avum|ennum|ദിവസവും|എന്നും")
+                      val alarms = c.getSystemService(android.app.AlarmManager::class.java)
+                      val keys = saved.all.filter { daily.containsMatchIn(it.value.toString().lowercase()) }.keys
+                      for (key in keys) {
+                          val intent = android.content.Intent(c, NovaAlarmReceiver::class.java)
+                              .setData(android.net.Uri.parse("nova://task/$key"))
+                          alarms.cancel(android.app.PendingIntent.getBroadcast(c, 0, intent,
+                              android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE))
+                      }
+                      saved.edit().apply { keys.forEach { remove(it) } }.apply()
+                      return "Daily reminders stopped."
+                  }
+                  if (t.contains("remind") || t.contains("ormip") || t.contains("ormmip")) return null
+                  FOCUS.find(t)?.let {
+                      val minutes = it.groupValues[1].toLong()
+                      val at = System.currentTimeMillis() + minutes * 60_000
+                      val task = "Focus time over. Take a break."
+                      if (!NovaTasks.schedule(c, at, task)) return "Allow alarms, then say it again."
+                      c.getSharedPreferences("nova_tasks", Context.MODE_PRIVATE).edit().putString(at.toString(), task).apply()
+                      NovaTasks.askPermissions(c)
+                      return "Focus timer started for $minutes minutes."
+                  }
+                  ADD.find(t)?.let {
+                      val item = it.groupValues[1].ifBlank { it.groupValues[2] }
+                      val list = prefs(c).getString("list", "").orEmpty()
+                      prefs(c).edit().putString("list", if (list.isBlank()) item else "$list, $item").apply()
+                      return "Added $item to your list."
+                  }
+                  if (t == "read my list" || t == "list vaayikk" || t == "list vayikk") {
+                      val list = prefs(c).getString("list", "").orEmpty()
+                      return if (list.isBlank()) "Your list is empty." else "Your list: $list."
+                  }
+                  if (t == "clear my list" || t == "list clear") {
+                      prefs(c).edit().remove("list").apply()
+                      return "List cleared."
+                  }
+                  val spent = prefs(c).getString("spent", "").orEmpty().lines().filter { it.isNotBlank() }
+                  if (t == "remove last expense") {
+                      if (spent.isEmpty()) return "No expenses saved."
+                      prefs(c).edit().putString("spent", spent.dropLast(1).joinToString("\n")).apply()
+                      return "Removed the last expense."
+                  }
+                  if (ASK.containsMatchIn(t) && MONEY.find(t) == null) {
+                      val month = t.contains("month") || t.contains("maasam") || t.contains("masam") || t.contains("മാസം")
+                      val key = if (month) now("yyyyMM") else now("yyyyMMdd")
+                      val total = spent.filter { it.startsWith(key) }.sumOf { it.split('|')[1].toLong() }
+                      return "You spent $total rupees " + if (month) "this month." else "today."
+                  }
+                  val money = MONEY.find(t) ?: return null
+                  val item = t.replace(money.value, "").trim()
+                  if (item.isBlank() || item.split(Regex("\\s+")).size > 4 || Regex("price|how|ethra|send|pay ").containsMatchIn(t)) return null
+                  val amount = money.groupValues[1].toLongOrNull() ?: return null
+                  prefs(c).edit().putString("spent", (spent + "${now("yyyyMMdd")}|$amount|$item").joinToString("\n")).apply()
+                  return "Saved: $item, $amount rupees."
+              }
+          }
+          ''')
+          a='        NovaTasks.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'        MyLists.command(c, raw)?.let { return fin(it) }\n'+a)
+          N=J/'NovaScheduler.kt'
+          # daily reminders book the next day when they first ring
+          edit(N,'saved.edit().apply { done.forEach { remove(it) } }.apply()','''saved.edit().apply { done.forEach { remove(it) } }.apply()
+                  if (Regex("every ?day|daily|d[h]?iva[sz]avum|ennum|ദിവസവും|എന്നും").containsMatchIn(task.lowercase())) {
+                      done.mapNotNull { it.toLongOrNull() }.maxOrNull()?.let { last ->
+                          var next = last + 86_400_000L
+                          while (next <= System.currentTimeMillis()) next += 86_400_000L
+                          if (schedule(context, next, task)) saved.edit().putString(next.toString(), task).apply()
+                      }
+                  }''')
+          edit(J/'Live.kt',"For good night, call it with 'good night'.","For good night, call it with 'good night'. For money spent call it with the item, the amount and 'rupees'; to ask totals use 'spent today' or 'spent this month'. For the shopping list use 'add X to my list', 'read my list' or 'clear my list'. For a focus timer use '25 minutes focus'. For a daily reminder include 'every day'; to cancel them use 'stop daily reminders'.")
+          LISTPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
