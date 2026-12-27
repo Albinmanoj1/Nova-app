@@ -1835,6 +1835,53 @@ jobs:
           ''')
           edit(J/'Live.kt',"call phone_action with 'where are you'.","call phone_action with 'where are you'. For weather, call phone_action with 'weather today' or 'weather tomorrow'. When the user names their city, call it with 'my city is' and the city. For a birthday, call it with the name, 'birthday', the month in English and the day number. For good night, call it with 'good night'. When the user asks what this thing in front of them is, call it with 'what is this'.")
           DAILYPY
+      - name: Make reminders ring reliably
+        run: |
+          python3 - <<'REMPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          N=J/'NovaScheduler.kt'
+          # "tomorrow at 8" means tomorrow morning, not tonight
+          edit(N,'        return save(context, time, command)\n    }','''        var at = time
+                  if (Regex("tomorrow|\\\\bnaa?le\\\\b|നാളെ").containsMatchIn(text)) {
+                      val h = if (suffix == "pm") hour % 12 + 12 else if (suffix == "am") hour % 12 else hour
+                      at = Calendar.getInstance().apply {
+                          add(Calendar.DAY_OF_YEAR, 1)
+                          set(Calendar.HOUR_OF_DAY, h)
+                          set(Calendar.MINUTE, minute)
+                          set(Calendar.SECOND, 0)
+                      }.timeInMillis
+                  }
+                  return save(context, at, command)
+              }''')
+          # ring reminders that were missed while the phone was off
+          edit(N,'if (time > System.currentTimeMillis()) schedule(context, time, value.toString())','''val now = System.currentTimeMillis()
+                      if (time > now) schedule(context, time, value.toString())
+                      else if (now - time < 12 * 3_600_000L) schedule(context, now + 15_000, value.toString())''')
+          edit(N,'    fun ring(context: Context, task: String) {\n','''    fun ring(context: Context, task: String) {
+                  val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                  val done = saved.all.filter { it.value == task && (it.key.toLongOrNull() ?: Long.MAX_VALUE) <= System.currentTimeMillis() }.keys
+                  saved.edit().apply { done.forEach { remove(it) } }.apply()
+          ''')
+          # a reminder for tomorrow without a time also gets a real 8 AM alarm
+          edit(J/'MorningNotes.kt','return "Okay, I will remind you tomorrow morning."','''val at = Calendar.getInstance().apply {
+                      add(Calendar.DAY_OF_YEAR, 1)
+                      set(Calendar.HOUR_OF_DAY, 8)
+                      set(Calendar.MINUTE, 0)
+                      set(Calendar.SECOND, old.size % 60)
+                      set(Calendar.MILLISECOND, 0)
+                  }.timeInMillis
+                  if (!NovaTasks.schedule(c, at, raw.trim())) return "Allow alarms, then say it again."
+                  c.getSharedPreferences("nova_tasks", Context.MODE_PRIVATE).edit().putString(at.toString(), raw.trim()).apply()
+                  NovaTasks.askPermissions(c)
+                  return "Okay, I will remind you tomorrow at 8 AM."''')
+          a='        NovaTasks.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,a+'''        if (Regex("remind me|orm+ip+ik+[au]|ഓർമ്മിപ്പിക്ക").containsMatchIn(t)) return Result("When should I remind you? Say a time, or say tomorrow.")
+          ''')
+          edit(J/'Live.kt',"For good night, call it with 'good night'.","For good night, call it with 'good night'. For every reminder you must call phone_action with 'remind me' followed by the task and the time or 'tomorrow'. Never say a reminder is set unless the result says so; if it asks when, ask the user.")
+          REMPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
