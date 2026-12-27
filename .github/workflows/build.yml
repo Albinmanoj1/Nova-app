@@ -2686,6 +2686,104 @@ jobs:
           """
           p.write_text(s[:a]+lines+s[b:])
           HLISTPY
+      - name: Add daily planner and data delete
+        run: |
+          python3 - <<'PLANPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          a='        if (t == "help" || t == "nova help") {'
+          edit(J/'Brain.kt',a,'''        if (t == "plan my day" || t == "today plan" || t == "innathe plan") {
+                      val list = c.getSharedPreferences("nova_lists", Context.MODE_PRIVATE).getString("list", "").orEmpty()
+                      val notes = MorningNotes.peek(c).replace("For tomorrow", "Your reminders")
+                      return fin(listOf("Here is your day.", Daily.weather(c, 0), Daily.birthdaysToday(c), notes,
+                          if (list.isBlank()) "" else "On your list: $list.").filter { it.isNotBlank() }.joinToString(" "))
+                  }
+          '''+a)
+          H=J/'HelpActivity.kt'
+          edit(H,'        button(page, "Back up my data")','''        button(page, "Delete my saved lists and notes") {
+                      android.app.AlertDialog.Builder(this)
+                          .setMessage("Delete tomorrow notes, birthdays, expenses, list and my commands? Alarms already set will still ring. This cannot be undone.")
+                          .setPositiveButton("Delete") { _, _ ->
+                              for (name in listOf("nova_morning", "nova_daily", "nova_lists")) {
+                                  getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
+                              }
+                              toast("Deleted")
+                              recreate()
+                          }
+                          .setNegativeButton("Cancel", null)
+                          .show()
+                  }
+                  button(page, "Back up my data")''')
+          edit(H,'Bubble: bubble on, bubble off\n','Bubble: bubble on, bubble off\nPlanner: plan my day\n')
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. When the user asks to plan the day use 'plan my day', then suggest a short simple order for those things.")
+          PLANPY
+      - name: Add list and cancel reminders
+        run: |
+          python3 - <<'ALPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'MyAlarms.kt').write_text(r'''package com.nova.assistant
+
+          import android.app.AlarmManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          /** "my reminders", "cancel reminder 2", "cancel all reminders" */
+          object MyAlarms {
+              fun command(c: Context, t: String): String? {
+                  val list = t == "my reminders" || t == "my alarms"
+                  val all = t == "cancel all reminders" || t == "cancel all alarms"
+                  val one = Regex("^(?:cancel|delete) (?:reminder|alarm) (\\d+)$").find(t)
+                  if (!list && !all && one == null) return null
+                  val saved = c.getSharedPreferences("nova_tasks", Context.MODE_PRIVATE)
+                  val coming = saved.all.keys.mapNotNull { it.toLongOrNull() }
+                      .filter { it > System.currentTimeMillis() }.sorted()
+                  if (coming.isEmpty()) return "No reminders are set."
+                  if (list) {
+                      val format = SimpleDateFormat("d MMM h:mm a", Locale.US)
+                      return coming.mapIndexed { i, at ->
+                          "${i + 1}: ${format.format(Date(at))}, ${saved.all[at.toString()]}"
+                      }.joinToString(". ")
+                  }
+                  val chosen = if (all) coming else listOfNotNull(coming.getOrNull(one!!.groupValues[1].toInt() - 1))
+                  if (chosen.isEmpty()) return "There is no reminder with that number."
+                  val alarms = c.getSystemService(AlarmManager::class.java)
+                  val edit = saved.edit()
+                  for (at in chosen) {
+                      val intent = Intent(c, NovaAlarmReceiver::class.java).setData(Uri.parse("nova://task/$at"))
+                      alarms.cancel(PendingIntent.getBroadcast(c, 0, intent,
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                      edit.remove(at.toString())
+                  }
+                  edit.apply()
+                  return if (all) "All reminders cancelled." else "Reminder cancelled."
+              }
+          }
+          ''')
+          a='        NovaBattery.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'        MyAlarms.command(c, t)?.let { return fin(it) }\n'+a)
+          edit(J/'HelpActivity.kt','stop daily reminders\n','stop daily reminders, my reminders, cancel reminder 1, cancel all reminders\n')
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. To hear the set reminders use 'my reminders'; to remove use 'cancel reminder' and its number, or 'cancel all reminders'. To change a reminder, cancel it and set it again.")
+          ALPY
+      - name: Add live translator and mood music
+        run: |
+          python3 - <<'MTPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. When the user says 'translator mode', ask which two languages, then only speak the translation of what you hear into the other language until they say stop translator. When the user asks for music by mood, choose a fitting search such as 'relaxing Malayalam songs' and play it on YouTube with your existing command.")
+          edit(J/'HelpActivity.kt','Bubble: bubble on, bubble off\n','Bubble: bubble on, bubble off\nLive mode also: translator mode, stop translator, play songs for my mood\n')
+          MTPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
