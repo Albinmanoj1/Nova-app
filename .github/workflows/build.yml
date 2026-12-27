@@ -2169,6 +2169,164 @@ jobs:
               if 'android.permission.'+p not in m.read_text():
                   edit(m,'<application','<uses-permission android:name="android.permission.%s" />\n    <application' % p)
           CALLPY
+      - name: Add help screen switches and backup
+        run: |
+          python3 - <<'HELPPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'HelpActivity.kt').write_text(r'''package com.nova.assistant
+
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.os.Bundle
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.Switch
+          import android.widget.TextView
+          import android.widget.Toast
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          class HelpActivity : Activity() {
+              private val stores = listOf("nova_morning", "nova_daily", "nova_lists", "nova_calls", "nova_tasks")
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val page = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(48, 48, 48, 96)
+                  }
+                  toggle(page, "Morning greeting", "nova_calls", "greet", true)
+                  toggle(page, "Say who is calling", "nova_calls", "announce", true)
+                  toggle(page, "SMS when I miss a call", "nova_calls", "sms", false)
+                  button(page, "Back up my data") {
+                      startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                          .setType("application/json").putExtra(Intent.EXTRA_TITLE, "nova-backup.json"), 1)
+                  }
+                  button(page, "Restore a backup") {
+                      startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 2)
+                  }
+                  page.addView(TextView(this).apply {
+                      textSize = 16f
+                      setTextColor(Color.WHITE)
+                      setLineSpacing(0f, 1.3f)
+                      text = """
+          What you can say
+
+          good morning
+          good night
+          remind me tomorrow to buy milk
+          every day 9 pm remind me to drink water
+          stop daily reminders
+          amma birthday March 5
+          my city is Kochi
+          weather today
+          what is this
+          chaya 15 rupa
+          spent today
+          add milk to my list
+          read my list
+          25 minute focus
+          call edukku
+          auto message on
+          reply I will come
+          send it
+          nova evide
+          """
+                  })
+                  setContentView(ScrollView(this).apply {
+                      setBackgroundColor(Color.rgb(12, 11, 18))
+                      fitsSystemWindows = true
+                      addView(page)
+                  })
+              }
+
+              private fun toggle(page: LinearLayout, label: String, store: String, key: String, start: Boolean) {
+                  page.addView(Switch(this).apply {
+                      text = label
+                      textSize = 17f
+                      setTextColor(Color.WHITE)
+                      setPadding(0, 24, 0, 24)
+                      val prefs = getSharedPreferences(store, Context.MODE_PRIVATE)
+                      isChecked = prefs.getBoolean(key, start)
+                      setOnCheckedChangeListener { _, on ->
+                          prefs.edit().putBoolean(key, on).apply()
+                          if (key == "sms" && on) Calls.command(this@HelpActivity, "auto message on")
+                      }
+                  })
+              }
+
+              private fun button(page: LinearLayout, label: String, action: () -> Unit) {
+                  page.addView(Button(this).apply {
+                      text = label
+                      setOnClickListener { action() }
+                  })
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+                  val uri = data?.data ?: return
+                  if (result != RESULT_OK) return
+                  try {
+                      if (request == 1) {
+                          val all = JSONObject()
+                          for (name in stores) {
+                              val one = JSONObject()
+                              for ((k, v) in getSharedPreferences(name, Context.MODE_PRIVATE).all) {
+                                  one.put(k, if (v is Set<*>) JSONArray(v.toList()) else v)
+                              }
+                              all.put(name, one)
+                          }
+                          contentResolver.openOutputStream(uri, "wt")!!.use { it.write(all.toString().toByteArray()) }
+                          toast("Backup saved")
+                      } else {
+                          val all = JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+                          for (name in stores) {
+                              val one = all.optJSONObject(name) ?: continue
+                              val edit = getSharedPreferences(name, Context.MODE_PRIVATE).edit()
+                              for (k in one.keys()) {
+                                  when (val v = one.get(k)) {
+                                      is Boolean -> edit.putBoolean(k, v)
+                                      is String -> edit.putString(k, v)
+                                      is JSONArray -> edit.putStringSet(k, (0 until v.length()).map { v.getString(it) }.toSet())
+                                      is Number -> edit.putLong(k, v.toLong())
+                                  }
+                              }
+                              edit.commit()
+                          }
+                          NovaTasks.restore(this)
+                          toast("Restored")
+                      }
+                  } catch (e: Exception) {
+                      toast("That did not work")
+                  }
+              }
+
+              private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+          }
+          ''')
+          edit(J/'MorningNotes.kt','if (hour !in 4..11 ||','if (!c.getSharedPreferences("nova_calls", Context.MODE_PRIVATE).getBoolean("greet", true) || hour !in 4..11 ||')
+          edit(J/'Phone2.kt','MorningNotes.speak(c.applicationContext, "$who is calling.")','if (c.getSharedPreferences("nova_calls", Context.MODE_PRIVATE).getBoolean("announce", true)) MorningNotes.speak(c.applicationContext, "$who is calling.")')
+          a='        NovaTasks.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'''        if (t == "help" || t == "nova help") {
+                      try { c.startActivity(android.content.Intent(c, HelpActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) {}
+                      return Result("Here is what you can say.")
+                  }
+          '''+a)
+          edit(M/'AndroidManifest.xml','</application>','''    <activity android:name=".HelpActivity" android:label="NOVA Help" android:exported="true"
+                      android:theme="@android:style/Theme.Material.NoActionBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>''')
+          HELPPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
