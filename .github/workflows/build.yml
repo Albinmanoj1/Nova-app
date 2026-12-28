@@ -3267,6 +3267,20 @@ jobs:
           assert n==1, 'help activity not found'
           m.write_text(new)
           ICONPY
+      - name: Fix screenshot command
+        run: |
+          python3 - <<'SSPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          a='        NovaBattery.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'''        if (Regex("screen ?shot|സ്ക്രീൻ ?ഷോട്ട്").containsMatchIn(t) && !Regex("open|show|delete|send|തുറ").containsMatchIn(t)) {
+                      return fin(Actions.run(c, "screenshot", JSONObject()))
+                  }
+          '''+a)
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. For a screenshot call exactly 'screenshot'. A screenshot is never a photo: do not open the camera for it.")
+          SSPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
