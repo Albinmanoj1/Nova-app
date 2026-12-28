@@ -3159,6 +3159,114 @@ jobs:
           edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. More phone controls, say exactly: 'silent mode', 'vibrate mode', 'normal mode', 'rotate on', 'rotate off', 'split screen', 'hotspot', 'mobile data', 'airplane mode', 'location settings', 'battery saver', 'storage settings', 'open settings'.")
           edit(J/'HelpActivity.kt','power menu, lock, screenshot\n','power menu, lock, screenshot\nMore: silent mode, vibrate mode, normal mode, rotate on, rotate off, split screen, hotspot, mobile data, airplane mode, location settings, battery saver\n')
           PCPY
+      - name: Fix opening apps
+        run: |
+          python3 - <<'OPENPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          A=J/'Actions.kt'
+          edit(A,'        val n = norm(q)\n        if (n.isEmpty()) return "Which app?"','''        val spoken = mapOf("ക്ലോഡ്" to "claude", "യൂട്യൂബ്" to "youtube", "വാട്സാപ്പ്" to "whatsapp",
+                      "വാട്‌സ്ആപ്പ്" to "whatsapp", "ഇൻസ്റ്റഗ്രാം" to "instagram", "ടെലഗ്രാം" to "telegram",
+                      "സ്നാപ്ചാറ്റ്" to "snapchat", "ക്യാമറ" to "camera", "ഗാലറി" to "gallery", "സ്പോട്ടിഫൈ" to "spotify")
+                  val n = norm(spoken[q.trim()] ?: q)
+                  if (n.isEmpty()) return "Which app?"''')
+          edit(A,'return if (launch(c, i)) "Opening ${hit.first}." else "I can\'t open ${hit.first}."','''if (!android.provider.Settings.canDrawOverlays(c)) {
+                      launch(c, i)
+                      return "If ${hit.first} did not open, allow Display over other apps for NOVA."
+                  }
+                  return if (launch(c, i)) "Opening ${hit.first}." else "I can't open ${hit.first}."''')
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. To open an app always call 'open' followed by the app name in English letters, exactly as the phone shows it, for example 'open claude', even when the user says it in Malayalam.")
+          OPENPY
+      - name: Add Play Store search
+        run: |
+          python3 - <<'PSPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'PlayStore.kt').write_text(r'''package com.nova.assistant
+
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+
+          /** "play store search free fire", "search telegram in play store" */
+          object PlayStore {
+              private const val STORE = "(?:play ?store|പ്ലേ ?സ്റ്റോർ)"
+              private val PATTERNS = listOf(
+                  Regex("^(?:open )?$STORE(?: and)? search (?:for )?(.+)$"),
+                  Regex("^search (?:for )?(.+?) (?:in|on) (?:the )?$STORE$"),
+                  Regex("^$STORE(?: ?il)? (.+?) search(?: ch[ae]y+)?$")
+              )
+
+              fun command(c: Context, t: String): String? {
+                  val query = PATTERNS.firstNotNullOfOrNull { it.find(t)?.groupValues?.get(1) }
+                  val plain = t == "open play store" || t == "പ്ലേ സ്റ്റോർ തുറക്ക്"
+                  if (query == null && !plain) return null
+                  val uri = if (query == null) "market://search?q=" else "market://search?q=" + Uri.encode(query)
+                  val intent = if (query == null) c.packageManager.getLaunchIntentForPackage("com.android.vending")
+                      else Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage("com.android.vending")
+                  return try {
+                      c.startActivity(intent!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      if (query == null) "Opening Play Store." else "Searching $query in Play Store."
+                  } catch (e: Exception) { "I could not open Play Store." }
+              }
+          }
+          ''')
+          a='        NovaBattery.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'        PlayStore.command(c, t)?.let { return fin(it) }\n'+a)
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. To search apps in the Play Store call 'play store search' followed by the words in English letters.")
+          edit(J/'HelpActivity.kt','Bubble: bubble on, bubble off\n','Bubble: bubble on, bubble off\nPlay Store: play store search telegram\n')
+          PSPY
+      - name: Fix tapping the search button
+        run: |
+          python3 - <<'TAPPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          S=J/'NovaAccessibilityService.kt'
+          edit(S,'    fun clickByText(label: String): Boolean {','''    /** Finds a search icon or box even when it has no visible text. */
+              fun clickSearch(): Boolean {
+                  var target: AccessibilityNodeInfo? = null
+                  walk(rootInActiveWindow) { n ->
+                      val names = listOf(n.contentDescription?.toString(), n.viewIdResourceName?.substringAfter('/'),
+                          n.hintText?.toString(), n.text?.toString()?.takeIf { it.length < 20 })
+                      val hit = n.isVisibleToUser && names.any { it != null && (it.contains("search", true) || it.contains("തിരയ")) }
+                      if (hit) target = n
+                      hit
+                  }
+                  return target?.let { click(it) } ?: false
+              }
+
+              fun clickByText(label: String): Boolean {''')
+          edit(J/'Actions.kt','        "click" -> clickAny(c, a.optString("label"))\n','''        "click" -> {
+                      val label = a.optString("label").lowercase()
+                          .replace(Regex("\\\\b(the|on|button|icon|option)\\\\b|ബട്ടൺ"), " ").trim().replace(Regex("\\\\s+"), " ")
+                      val search = label == "search" || label == "സെർച്ച്"
+                      if (search && screen(c)?.clickSearch() == true) "Done." else clickAny(c, label.ifBlank { a.optString("label") })
+                  }
+          ''')
+          # the search icon is only reported with view ids when the service asks for them
+          for x in pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/res/xml').glob('*.xml'):
+              s=x.read_text()
+              if '<accessibility-service' in s and 'flagReportViewIds' not in s:
+                  if 'android:accessibilityFlags="' in s: s=s.replace('android:accessibilityFlags="','android:accessibilityFlags="flagReportViewIds|',1)
+                  else: s=s.replace('<accessibility-service','<accessibility-service android:accessibilityFlags="flagReportViewIds"',1)
+                  x.write_text(s)
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. To press something on the screen call 'click' followed by only its name in English, for example 'click search'.")
+          TAPPY
+      - name: Remove the extra Help icon
+        run: |
+          python3 - <<'ICONPY'
+          import pathlib,re
+          m=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/AndroidManifest.xml'); s=m.read_text()
+          new,n=re.subn(r'(<activity android:name="\.HelpActivity"[^>]*?)android:exported="true"([^>]*>)\s*<intent-filter>.*?</intent-filter>\s*</activity>', r'\1android:exported="false"\2</activity>', s, count=1, flags=re.S)
+          assert n==1, 'help activity not found'
+          m.write_text(new)
+          ICONPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
