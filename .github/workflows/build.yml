@@ -3571,6 +3571,33 @@ jobs:
           A.write_text(s)
           edit(J/'Live.kt',"When the user asks you to do a task with several steps inside apps, call 'agent' followed by the whole task in English.","Only when the user says the word 'agent' and then a task, call 'agent' followed by the whole task in English. Without the word 'agent', never start it; do everything else yourself with the normal commands.")
           AGENT3PY
+      - name: Wait when Gemini limit is hit
+        run: |
+          python3 - <<'AGENT4PY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          A=J/'Agent.kt'
+          # on 429 wait and try again instead of giving up
+          edit(A,'                val next = ask(c, app, nodes)\n','''                var reply: JSONObject? = null
+                          var waits = 0
+                          while (reply == null) {
+                              try {
+                                  reply = ask(c, app, nodes)
+                              } catch (e: IllegalStateException) {
+                                  if (e.message?.contains("429") != true) throw e
+                                  if (waits == 2) throw IllegalStateException("Gemini limit is over. Try again later.")
+                                  waits++
+                                  show(service, "Limit, waiting 30 seconds...", mine)
+                                  Thread.sleep(30_000)
+                                  if (mine != run) return
+                              }
+                          }
+                          val next: JSONObject = reply
+          ''')
+          edit(A,'ok" else "failed"}")\n                Thread.sleep(2000)','ok" else "failed"}")\n                Thread.sleep(5000)')
+          AGENT4PY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
