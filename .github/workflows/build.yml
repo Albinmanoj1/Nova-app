@@ -4036,6 +4036,230 @@ jobs:
                       android:theme="@android:style/Theme.Material.NoActionBar" />
               </application>''')
           VOICEPY
+      - name: Fix volume control
+        run: |
+          python3 - <<'LOUDPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'Loudness.kt').write_text(r'''package com.nova.assistant
+
+          import android.content.Context
+          import android.media.AudioManager
+
+          /** Phone media volume in clear steps, and NOVA's own voice level, in English or Manglish. */
+          object Loudness {
+              private val VOLUME = Regex("volume|sound|sabdam|shabdam|ശബ്ദം|വോളിയം")
+              private val UP = Regex("\\bup\\b|increase|raise|louder|koot+|kooduthal|കൂട്ട")
+              private val DOWN = Regex("\\bdown\\b|decrease|lower|reduce|kurak+|കുറ")
+              private val FULL = Regex("\\bfull\\b|\\bmax|ഫുൾ")
+              private val NOVA = Regex("\\bnova\\b|your|ninte|നോവ")
+
+              fun command(c: Context, t: String): String? {
+                  if (!VOLUME.containsMatchIn(t)) return null
+                  val full = FULL.containsMatchIn(t)
+                  val up = UP.containsMatchIn(t)
+                  val down = DOWN.containsMatchIn(t)
+                  val percent = Regex("\\b(\\d{1,3})\\b").find(t)?.groupValues?.get(1)?.toInt()?.coerceIn(0, 100)
+                  if (!full && !up && !down && percent == null) return null
+                  val own = NOVA.containsMatchIn(t)
+                  val audio = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                  val step = maxOf(1, max / 5)
+                  val now = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                  var level = when {
+                      full -> max
+                      percent != null -> percent * max / 100
+                      up -> now + step
+                      else -> now - step
+                  }
+                  if (own) {
+                      val old = Prefs.s(c, "volume", "1.0").toFloatOrNull() ?: 1f
+                      val next = when {
+                          full -> 1f
+                          percent != null -> percent / 100f
+                          up -> old + 0.25f
+                          else -> old - 0.25f
+                      }.coerceIn(0.1f, 1f)
+                      Prefs.putS(c, "volume", next.toString())
+                      // her voice cannot be louder than the media volume, so lift that too
+                      level = if (up || full) maxOf(now, max * 3 / 4) else now
+                  }
+                  return try {
+                      audio.setStreamVolume(AudioManager.STREAM_MUSIC, level.coerceIn(0, max), AudioManager.FLAG_SHOW_UI)
+                      if (own) "My voice volume is changed." else "Volume is " + (level.coerceIn(0, max) * 100 / max) + " percent."
+                  } catch (e: SecurityException) { "Android did not let me change the volume." }
+              }
+          }
+          ''')
+          a='        NovaBattery.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'        Loudness.command(c, t)?.let { return fin(it) }\n'+a)
+          edit(J/'Live.kt','            t.write(pcm, 0, pcm.size)\n','            t.setVolume(Prefs.s(c, "volume", "1.0").toFloat())\n            t.write(pcm, 0, pcm.size)\n')
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. For phone volume use 'volume up', 'volume down', 'volume full' or 'volume' and a number. When the user wants you to speak louder or softer use 'nova volume up' or 'nova volume down'.")
+          LOUDPY
+      - name: Add five animated modes
+        run: |
+          python3 - <<'MODESPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'ModeView.kt').write_text(r'''package com.nova.assistant
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.RectF
+          import android.view.View
+
+          /** NOVA's five animated modes, all drawn in code. */
+          object Modes {
+              val names = listOf("Nova", "Heart", "Core", "Fire", "Plasma")
+              val colors = listOf(Color.WHITE, Color.rgb(255, 90, 200), Color.rgb(40, 220, 255), Color.rgb(255, 70, 70), Color.rgb(170, 110, 255))
+
+              private fun prefs(c: Context) = c.getSharedPreferences("nova_calls", Context.MODE_PRIVATE)
+              fun on(c: Context) = prefs(c).getBoolean("modes", false)
+              fun current(c: Context) = (prefs(c).getString("mode", "0")?.toIntOrNull() ?: 0).coerceIn(0, 4)
+              fun set(c: Context, i: Int) = prefs(c).edit().putString("mode", i.toString()).apply()
+
+              fun command(c: Context, t: String): String? {
+                  val pick = names.indexOfFirst { t == it.lowercase() + " mode" }
+                  if (pick < 0 && t != "modes on" && t != "modes off") return null
+                  val on = t != "modes off"
+                  prefs(c).edit().putBoolean("modes", on).apply()
+                  if (pick >= 0) set(c, pick)
+                  NovaCharacter.command(c, if (on) "character on" else "character off")
+                  return if (!on) "Animated modes are off." else if (pick >= 0) names[pick] + " mode." else "Animated modes are on."
+              }
+          }
+
+          class ModeView(c: Context) : View(c) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              private var phase = 0f
+
+              override fun onDraw(canvas: Canvas) {
+                  val mode = Modes.current(context)
+                  val color = Modes.colors[mode]
+                  val cx = width / 2f
+                  val cy = height / 2f
+                  val r = minOf(width, height) * 0.3f
+                  // faster and bigger while it is listening or talking
+                  val busy = NovaState.listening && !NovaState.status.startsWith("Sleeping")
+                  phase += if (busy) 0.11f else 0.03f
+                  val beat = 1f + (if (busy) 0.09f else 0.03f) * Math.sin(phase * 2.0).toFloat()
+
+                  p.style = Paint.Style.FILL
+                  for (i in 6 downTo 1) {
+                      p.color = color
+                      p.alpha = 10
+                      canvas.drawCircle(cx, cy, r * beat * (1f + i * 0.09f), p)
+                  }
+                  p.alpha = 255
+                  when (mode) {
+                      0 -> {
+                          // turning ball of dots
+                          for (i in 0 until 260) {
+                              val y = 1f - 2f * (i + 0.5f) / 260f
+                              val ring = Math.sqrt((1 - y * y).toDouble()).toFloat()
+                              val a = i * 2.39996f + phase
+                              val z = ring * Math.sin(a.toDouble()).toFloat()
+                              p.color = color
+                              p.alpha = (140 + 110 * z).toInt().coerceIn(30, 255)
+                              canvas.drawCircle(cx + ring * Math.cos(a.toDouble()).toFloat() * r * beat, cy + y * r * beat, 3f + 3f * (z + 1f), p)
+                          }
+                      }
+                      1 -> {
+                          val s = r * beat * 0.75f
+                          val heart = Path()
+                          heart.moveTo(cx, cy + s * 0.8f)
+                          heart.cubicTo(cx - s * 1.5f, cy - s * 0.1f, cx - s * 0.7f, cy - s * 1.2f, cx, cy - s * 0.45f)
+                          heart.cubicTo(cx + s * 0.7f, cy - s * 1.2f, cx + s * 1.5f, cy - s * 0.1f, cx, cy + s * 0.8f)
+                          p.color = Color.WHITE
+                          p.setShadowLayer(40f, 0f, 0f, color)
+                          canvas.drawPath(heart, p)
+                          p.clearShadowLayer()
+                          rings(canvas, cx, cy, r * 1.2f, color, 1)
+                      }
+                      2, 3 -> {
+                          p.color = color
+                          canvas.drawCircle(cx, cy, r * 0.28f * beat, p)
+                          p.color = Color.WHITE
+                          canvas.drawCircle(cx, cy, r * 0.15f * beat, p)
+                          rings(canvas, cx, cy, r * beat, color, if (mode == 2) 4 else 3)
+                      }
+                      else -> {
+                          p.style = Paint.Style.STROKE
+                          p.strokeWidth = 5f
+                          for (line in 0 until 5) {
+                              val wave = Path()
+                              for (k in 0..90) {
+                                  val a = k / 90f * 6.2832f
+                                  val d = r * beat * (0.75f + 0.2f * Math.sin(a * (3.0 + line) + phase * (2.0 + line * 0.4)).toFloat())
+                                  val x = cx + d * Math.cos(a.toDouble()).toFloat()
+                                  val y = cy + d * Math.sin(a.toDouble()).toFloat()
+                                  if (k == 0) wave.moveTo(x, y) else wave.lineTo(x, y)
+                              }
+                              p.color = color
+                              p.alpha = 255 - line * 40
+                              canvas.drawPath(wave, p)
+                          }
+                          p.style = Paint.Style.FILL
+                          p.color = Color.WHITE
+                          canvas.drawCircle(cx, cy, r * 0.12f * beat, p)
+                      }
+                  }
+                  postInvalidateDelayed(33)
+              }
+
+              private fun rings(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int, count: Int) {
+                  p.style = Paint.Style.STROKE
+                  for (n in 1..count) {
+                      val d = r * (0.4f + 0.7f * n / count)
+                      val box = RectF(cx - d, cy - d, cx + d, cy + d)
+                      p.strokeWidth = if (n % 2 == 0) 4f else 10f
+                      p.color = color
+                      p.alpha = 220 - n * 30
+                      val turn = phase * 40f * (if (n % 2 == 0) -1 else 1) + n * 30
+                      for (part in 0 until 3) canvas.drawArc(box, turn + part * 120, 70f + n * 8, false, p)
+                  }
+                  p.style = Paint.Style.FILL
+                  p.alpha = 255
+              }
+          }
+          ''')
+          A=J/'AvatarActivity.kt'
+          edit(A,'        val movie = java.io.File(filesDir, "character_video")\n        if (movie.exists()) {','''        val movie = java.io.File(filesDir, "character_video")
+                  if (Modes.on(this)) {
+                      val orb = ModeView(this)
+                      page.addView(orb, LinearLayout.LayoutParams(-1, 0, 1f))
+                      val picker = LinearLayout(this)
+                      Modes.names.forEachIndexed { i, name ->
+                          picker.addView(Button(this).apply {
+                              text = name
+                              textSize = 11f
+                              setTextColor(Modes.colors[i])
+                              setBackgroundColor(Color.TRANSPARENT)
+                              setOnClickListener { Modes.set(this@AvatarActivity, i) }
+                          }, LinearLayout.LayoutParams(0, -2, 1f))
+                      }
+                      page.addView(picker)
+                  } else if (movie.exists()) {''')
+          a='        if (t == "help" || t == "nova help") {'
+          edit(J/'Brain.kt',a,'        Modes.command(c, t)?.let { return fin(it) }\n'+a)
+          S=J/'NovaSettings.kt'
+          a='        Group("ABOUT") {\n'
+          edit(S,a,a+'''            val modes = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(Modes.on(c)) }
+                      Item("\\u25C9", if (modes.value) "Animated modes: ON" else "Animated modes: OFF", onClick = {
+                          Modes.command(c, if (modes.value) "modes off" else "modes on")
+                          modes.value = Modes.on(c)
+                      })
+          ''')
+          edit(J/'HelpActivity.kt','Character: character on, character off\n','Character: character on, character off\nModes: modes on, modes off, nova mode, heart mode, core mode, fire mode, plasma mode\n')
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. For the animated screen use 'modes on', 'modes off', or 'nova mode', 'heart mode', 'core mode', 'fire mode', 'plasma mode'.")
+          MODESPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
