@@ -3804,6 +3804,57 @@ jobs:
           """
           p.write_text(s.replace(a, a+row, 1))
           ROWAVPY
+      - name: Allow own picture for the character
+        run: |
+          python3 - <<'PICPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          A=J/'AvatarActivity.kt'
+          # a chosen picture replaces the cartoon
+          edit(A,'        page.addView(AvatarView(this), LinearLayout.LayoutParams(-1, 0, 1f))','''        val picture = java.io.File(filesDir, "character_picture")
+                  val bitmap = if (picture.exists()) android.graphics.BitmapFactory.decodeFile(picture.path,
+                      android.graphics.BitmapFactory.Options().apply {
+                          inJustDecodeBounds = true
+                          android.graphics.BitmapFactory.decodeFile(picture.path, this)
+                          inSampleSize = maxOf(1, maxOf(outWidth, outHeight) / 1600)
+                          inJustDecodeBounds = false
+                      }) else null
+                  val figure: View = if (bitmap != null) android.widget.ImageView(this).apply {
+                      setImageBitmap(bitmap)
+                      scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                  } else AvatarView(this)
+                  page.addView(figure, LinearLayout.LayoutParams(-1, 0, 1f))''')
+          edit(A,'        button("Turn off") {','''        button("Picture") {
+                      startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 5)
+                  }
+                  button("Cartoon") {
+                      picture.delete()
+                      recreate()
+                  }
+                  button("Turn off") {''')
+          edit(A,'        setContentView(page)\n    }\n}','''        setContentView(page)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+                  val uri = data?.data ?: return
+                  if (request != 5 || result != RESULT_OK) return
+                  try {
+                      contentResolver.openInputStream(uri)!!.use { input ->
+                          java.io.File(filesDir, "character_picture").outputStream().use { input.copyTo(it) }
+                      }
+                      recreate()
+                  } catch (e: Exception) {
+                      android.widget.Toast.makeText(this, "Could not use that picture", android.widget.Toast.LENGTH_LONG).show()
+                  }
+              }
+          }''')
+          # five buttons must fit on a narrow phone
+          edit(A,'row.addView(Button(this).apply { text = label; setOnClickListener { action() } })',
+              'row.addView(Button(this).apply { text = label; textSize = 11f; setOnClickListener { action() } }, LinearLayout.LayoutParams(0, -2, 1f))')
+          PICPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
