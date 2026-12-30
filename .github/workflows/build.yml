@@ -3855,6 +3855,187 @@ jobs:
           edit(A,'row.addView(Button(this).apply { text = label; setOnClickListener { action() } })',
               'row.addView(Button(this).apply { text = label; textSize = 11f; setOnClickListener { action() } }, LinearLayout.LayoutParams(0, -2, 1f))')
           PICPY
+      - name: Show character when woken
+        run: |
+          python3 - <<'WAKEAVPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          # show the character when the wake word is heard
+          edit(J/'ListenService.kt','        NovaState.reply = "Yes, tell me."\n','''        NovaState.reply = "Yes, tell me."
+                  if (NovaCharacter.on(this) && android.provider.Settings.canDrawOverlays(this)) {
+                      try {
+                          startActivity(android.content.Intent(this, AvatarActivity::class.java)
+                              .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                      } catch (e: Exception) {}
+                  }
+          ''')
+          A=J/'AvatarActivity.kt'
+          # live words under the character while talking
+          edit(A,'        page.addView(info)\n','''        page.addView(info)
+                  val talk = TextView(this).apply {
+                      textSize = 17f
+                      setTextColor(Color.rgb(140, 220, 255))
+                      gravity = Gravity.CENTER
+                      maxLines = 4
+                      setPadding(0, 16, 0, 16)
+                  }
+                  page.addView(talk)
+                  val update = object : Runnable {
+                      override fun run() {
+                          val words = listOf(NovaState.status, NovaState.reply).filter { it.isNotBlank() }.joinToString("\\n")
+                          talk.text = words
+                          talk.postDelayed(this, 500)
+                      }
+                  }
+                  talk.post(update)
+          ''')
+          edit(M/'AndroidManifest.xml','<activity android:name=".AvatarActivity" android:exported="false"','<activity android:name=".AvatarActivity" android:exported="false" android:launchMode="singleTop"')
+          WAKEAVPY
+      - name: Allow a video for the character
+        run: |
+          python3 - <<'VIDPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          A=J/'AvatarActivity.kt'
+          edit(A,'        page.addView(figure, LinearLayout.LayoutParams(-1, 0, 1f))','''        val movie = java.io.File(filesDir, "character_video")
+                  if (movie.exists()) {
+                      val player = android.widget.VideoView(this)
+                      // silent, and must not take audio away from the mic or music
+                      player.setAudioFocusRequest(android.media.AudioManager.AUDIOFOCUS_NONE)
+                      player.setOnPreparedListener { it.isLooping = true; it.setVolume(0f, 0f); player.start() }
+                      player.setOnErrorListener { _, _, _ -> movie.delete(); recreate(); true }
+                      player.setVideoPath(movie.path)
+                      val box = android.widget.FrameLayout(this)
+                      box.addView(player, android.widget.FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+                      page.addView(box, LinearLayout.LayoutParams(-1, 0, 1f))
+                      video = player
+                  } else page.addView(figure, LinearLayout.LayoutParams(-1, 0, 1f))''')
+          edit(A,'class AvatarActivity : Activity() {\n','''class AvatarActivity : Activity() {
+              private var video: android.widget.VideoView? = null
+
+              override fun onResume() {
+                  super.onResume()
+                  video?.start()
+              }
+
+          ''')
+          edit(A,'addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 5)','''addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                          .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*")), 5)''')
+          edit(A,'button("Picture")','button("Photo/Video")')
+          edit(A,'            picture.delete()\n','            picture.delete()\n            java.io.File(filesDir, "character_video").delete()\n')
+          edit(A,'java.io.File(filesDir, "character_picture").outputStream().use { input.copyTo(it) }','''val isVideo = contentResolver.getType(uri)?.startsWith("video") == true
+                          java.io.File(filesDir, if (isVideo) "character_video" else "character_picture").outputStream().use { input.copyTo(it) }
+                          java.io.File(filesDir, if (isVideo) "character_picture" else "character_video").delete()''')
+          VIDPY
+      - name: Add ElevenLabs voice picker
+        run: |
+          python3 - <<'VOICEPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'VoicePickActivity.kt').write_text(r'''package com.nova.assistant
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.media.MediaPlayer
+          import android.os.Bundle
+          import android.widget.ArrayAdapter
+          import android.widget.ListView
+          import android.widget.Toast
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          /** Lists the ElevenLabs voices of this key, plays a sample, and saves the chosen one. */
+          class VoicePickActivity : Activity() {
+              private var player: MediaPlayer? = null
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val list = ListView(this)
+                  list.fitsSystemWindows = true
+                  setContentView(list)
+                  val key = Prefs.s(this, "el_key")
+                  if (key.isBlank()) { toast("Add your ElevenLabs API key first: Settings, My AI voice"); finish(); return }
+                  toast("Loading voices...")
+                  Thread {
+                      try {
+                          val h = URL("https://api.elevenlabs.io/v1/voices").openConnection() as HttpURLConnection
+                          h.connectTimeout = 10000
+                          h.readTimeout = 20000
+                          h.setRequestProperty("xi-api-key", key)
+                          val array = JSONObject(h.inputStream.bufferedReader().use { it.readText() }).getJSONArray("voices")
+                          val voices = (0 until array.length()).map { array.getJSONObject(it) }
+                          runOnUiThread { show(list, voices) }
+                      } catch (e: Exception) {
+                          runOnUiThread { toast("Could not load voices. Check the key and internet.") }
+                      }
+                  }.start()
+              }
+
+              private fun show(list: ListView, voices: List<JSONObject>) {
+                  val chosen = Prefs.s(this, "el_voice")
+                  val names = voices.map { it.optString("name") + if (it.optString("voice_id") == chosen) "  \u2713" else "" }
+                  list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, names + "Use the phone voice instead")
+                  list.setOnItemClickListener { _, _, position, _ ->
+                      if (position >= voices.size) {
+                          Prefs.putS(this, "el_voice", "")
+                          toast("Using the phone voice")
+                          finish()
+                      } else {
+                          val voice = voices[position]
+                          val dialog = AlertDialog.Builder(this).setTitle(voice.optString("name"))
+                              .setPositiveButton("Use this voice") { _, _ ->
+                                  Prefs.putS(this, "el_voice", voice.optString("voice_id"))
+                                  toast("Saved")
+                                  show(list, voices)
+                              }
+                              .setNeutralButton("Play", null)
+                              .setNegativeButton("Close", null)
+                              .create()
+                          dialog.setOnDismissListener { stopSample() }
+                          dialog.show()
+                          // set after show() so that Play does not close the box
+                          dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { play(voice.optString("preview_url")) }
+                      }
+                  }
+              }
+
+              private fun play(url: String) {
+                  stopSample()
+                  if (!url.startsWith("https://")) { toast("No sample for this voice"); return }
+                  player = MediaPlayer().apply {
+                      setDataSource(url)
+                      setOnPreparedListener { it.start() }
+                      setOnErrorListener { _, _, _ -> toast("Could not play the sample"); true }
+                      prepareAsync()
+                  }
+              }
+
+              private fun stopSample() {
+                  player?.release()
+                  player = null
+              }
+
+              override fun onStop() {
+                  stopSample()
+                  super.onStop()
+              }
+
+              private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+          }
+          ''')
+          edit(J/'MyVoice.kt','    Text("Not used in Live mode.','''    androidx.compose.material3.TextButton(onClick = { c.startActivity(android.content.Intent(c, VoicePickActivity::class.java)) }) { Text("Choose voice and hear samples") }
+              Text("Not used in Live mode.''')
+          edit(M/'AndroidManifest.xml','</application>','''    <activity android:name=".VoicePickActivity" android:label="ElevenLabs voice" android:exported="false"
+                      android:theme="@android:style/Theme.Material.NoActionBar" />
+              </application>''')
+          VOICEPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
