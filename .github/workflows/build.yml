@@ -3598,6 +3598,212 @@ jobs:
           ''')
           edit(A,'ok" else "failed"}")\n                Thread.sleep(2000)','ok" else "failed"}")\n                Thread.sleep(5000)')
           AGENT4PY
+      - name: Switch model when limit is hit
+        run: |
+          python3 - <<'AGENT5PY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          p=J/'Agent.kt'; s=p.read_text()
+          a=s.index('        val model = Prefs.s(c, K.MODEL)')
+          b=s.index('    /** A colour border', a)
+          new='''        // each model has its own limit, so try a light one first and move on when one is used up
+                  val saved = Prefs.s(c, K.MODEL).removePrefix("models/")
+                  val models = listOf("gemini-flash-lite-latest", "gemini-flash-latest", saved).filter { it.startsWith("gemini") }.distinct()
+                  var code = 0
+                  for (model in models) {
+                      val request = Request.Builder()
+                          .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                          .header("x-goog-api-key", Prefs.s(c, K.API_KEY))
+                          .post(body.toString().toRequestBody("application/json".toMediaType()))
+                          .build()
+                      OkHttpClient().newCall(request).execute().use { response ->
+                          code = response.code
+                          if (response.isSuccessful) {
+                              val answer = JSONObject(response.body?.string().orEmpty())
+                                  .getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+                                  .getJSONArray("parts").getJSONObject(0).getString("text")
+                              return JSONObject(answer.substring(answer.indexOf('{'), answer.lastIndexOf('}') + 1))
+                          }
+                      }
+                      if (code != 429 && code != 404 && code != 503) break
+                  }
+                  throw IllegalStateException("Gemini error $code")
+              }
+
+          '''
+          p.write_text(s[:a]+new+s[b:])
+          AGENT5PY
+      - name: Add character home screen
+        run: |
+          python3 - <<'AVPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'AvatarActivity.kt').write_text(r'''package com.nova.assistant
+
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.LinearGradient
+          import android.graphics.Paint
+          import android.graphics.RectF
+          import android.graphics.Shader
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextClock
+          import android.widget.TextView
+          import java.util.Calendar
+
+          object NovaCharacter {
+              fun on(c: Context) = c.getSharedPreferences("nova_calls", Context.MODE_PRIVATE).getBoolean("character", false)
+
+              fun command(c: Context, t: String): String? {
+                  if (t != "character on" && t != "character off") return null
+                  val on = t.endsWith(" on")
+                  c.getSharedPreferences("nova_calls", Context.MODE_PRIVATE).edit().putBoolean("character", on).apply()
+                  if (on) try { c.startActivity(Intent(c, AvatarActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) {}
+                  return if (on) "Character screen is on." else "Character screen is off."
+              }
+          }
+
+          /** NOVA's own character, drawn in code: teal hair, orange hoodie, blinking eyes. */
+          class AvatarView(c: Context) : View(c) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              private fun oval(canvas: Canvas, color: Int, l: Float, t: Float, r: Float, b: Float) {
+                  p.color = color
+                  canvas.drawOval(RectF(l, t, r, b), p)
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  val s = minOf(width / 400f, height / 480f)
+                  val now = System.currentTimeMillis()
+                  canvas.save()
+                  canvas.translate((width - 400 * s) / 2f, (height - 480 * s) / 2f + (Math.sin(now / 700.0) * 4 * s).toFloat())
+                  canvas.scale(s, s)
+                  val skin = Color.rgb(246, 205, 176)
+                  val hair = Color.rgb(20, 170, 165)
+                  val dark = Color.rgb(30, 25, 45)
+                  oval(canvas, hair, 85f, 30f, 315f, 290f)
+                  p.color = Color.rgb(245, 135, 50)
+                  canvas.drawRoundRect(RectF(70f, 290f, 330f, 520f), 90f, 90f, p)
+                  p.color = skin
+                  canvas.drawRect(172f, 250f, 228f, 310f, p)
+                  oval(canvas, skin, 115f, 75f, 285f, 280f)
+                  oval(canvas, hair, 105f, 45f, 295f, 140f)
+                  oval(canvas, hair, 95f, 80f, 140f, 220f)
+                  oval(canvas, hair, 260f, 80f, 305f, 220f)
+                  val blink = now % 3600 < 160
+                  for (x in listOf(165f, 235f)) {
+                      if (blink) {
+                          p.color = dark
+                          canvas.drawRect(x - 18, 177f, x + 18, 182f, p)
+                      } else {
+                          oval(canvas, Color.WHITE, x - 19, 160f, x + 19, 198f)
+                          oval(canvas, dark, x - 12, 165f, x + 12, 195f)
+                          oval(canvas, Color.WHITE, x - 7, 169f, x + 1, 177f)
+                      }
+                  }
+                  oval(canvas, Color.argb(90, 240, 90, 110), 128f, 204f, 162f, 222f)
+                  oval(canvas, Color.argb(90, 240, 90, 110), 238f, 204f, 272f, 222f)
+                  p.color = Color.rgb(160, 60, 70)
+                  p.style = Paint.Style.STROKE
+                  p.strokeWidth = 5f
+                  canvas.drawArc(RectF(178f, 208f, 222f, 242f), 20f, 140f, false, p)
+                  p.style = Paint.Style.FILL
+                  p.color = Color.WHITE
+                  p.textSize = 44f
+                  p.textAlign = Paint.Align.CENTER
+                  p.isFakeBoldText = true
+                  canvas.drawText("NOVA", 200f, 400f, p)
+                  canvas.restore()
+                  postInvalidateDelayed(50)
+              }
+          }
+
+          class AvatarActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val page = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(40, 40, 40, 40)
+                      fitsSystemWindows = true
+                  }
+                  page.background = object : android.graphics.drawable.Drawable() {
+                      private val paint = Paint()
+                      override fun draw(canvas: Canvas) {
+                          paint.shader = LinearGradient(0f, 0f, 0f, bounds.height().toFloat(),
+                              Color.rgb(35, 25, 80), Color.rgb(10, 10, 20), Shader.TileMode.CLAMP)
+                          canvas.drawRect(bounds, paint)
+                      }
+                      override fun setAlpha(alpha: Int) {}
+                      override fun setColorFilter(filter: android.graphics.ColorFilter?) {}
+                      @Deprecated("Deprecated in Java")
+                      override fun getOpacity() = android.graphics.PixelFormat.OPAQUE
+                  }
+                  val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                  val greeting = if (hour < 12) "Good morning" else if (hour < 17) "Good afternoon" else "Good evening"
+                  page.addView(TextView(this).apply { text = greeting; textSize = 28f; setTextColor(Color.WHITE) })
+                  page.addView(TextClock(this).apply {
+                      format12Hour = "EEE, d MMM  h:mm a"
+                      format24Hour = "EEE, d MMM  HH:mm"
+                      textSize = 16f
+                      setTextColor(Color.LTGRAY)
+                  })
+                  page.addView(AvatarView(this), LinearLayout.LayoutParams(-1, 0, 1f))
+                  val info = TextView(this).apply { textSize = 15f; setTextColor(Color.WHITE); gravity = Gravity.CENTER }
+                  page.addView(info)
+                  Thread {
+                      val text = listOf(Daily.weather(this, 0), Daily.birthdaysToday(this), MorningNotes.peek(this))
+                          .filter { it.isNotBlank() }.joinToString("\n")
+                      runOnUiThread { info.text = text }
+                  }.start()
+                  val row = LinearLayout(this).apply { gravity = Gravity.CENTER }
+                  fun button(label: String, action: () -> Unit) {
+                      row.addView(Button(this).apply { text = label; setOnClickListener { action() } })
+                  }
+                  button("Talk") { finish() }
+                  button("Chat") { startActivity(Intent(this, ChatActivity::class.java)) }
+                  button("Turn off") {
+                      NovaCharacter.command(this, "character off")
+                      finish()
+                  }
+                  page.addView(row)
+                  setContentView(page)
+              }
+          }
+          ''')
+          edit(J/'MainActivity.kt','        NovaNotice.show(this)\n','        NovaNotice.show(this)\n        if (savedInstanceState == null && NovaCharacter.on(this)) startActivity(android.content.Intent(this, AvatarActivity::class.java))\n')
+          a='        if (t == "help" || t == "nova help") {'
+          edit(J/'Brain.kt',a,'        NovaCharacter.command(c, t)?.let { return fin(it) }\n'+a)
+          edit(J/'HelpActivity.kt','        button(page, "Back up my data")','        toggle(page, "Character home screen", "nova_calls", "character", false)\n        button(page, "Back up my data")')
+          edit(J/'HelpActivity.kt','Bubble: bubble on, bubble off\n','Bubble: bubble on, bubble off\nCharacter: character on, character off\n')
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. To show or hide the character home screen use 'character on' or 'character off'.")
+          edit(M/'AndroidManifest.xml','</application>','''    <activity android:name=".AvatarActivity" android:exported="false"
+                      android:theme="@android:style/Theme.Material.NoActionBar" />
+              </application>''')
+          AVPY
+      - name: Add character switch to settings
+        run: |
+          python3 - <<'ROWAVPY'
+          import pathlib
+          p=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/NovaSettings.kt'); s=p.read_text()
+          a='        Group("ABOUT") {\n'
+          assert a in s, 'ABOUT group not found'
+          row="""            val character = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(NovaCharacter.on(c)) }
+                      Item("\\u263A", if (character.value) "Character screen: ON" else "Character screen: OFF", onClick = {
+                          NovaCharacter.command(c, if (character.value) "character off" else "character on")
+                          character.value = NovaCharacter.on(c)
+                      })
+          """
+          p.write_text(s.replace(a, a+row, 1))
+          ROWAVPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
