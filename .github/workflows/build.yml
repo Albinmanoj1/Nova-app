@@ -4260,6 +4260,36 @@ jobs:
           edit(J/'HelpActivity.kt','Character: character on, character off\n','Character: character on, character off\nModes: modes on, modes off, nova mode, heart mode, core mode, fire mode, plasma mode\n')
           edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. For the animated screen use 'modes on', 'modes off', or 'nova mode', 'heart mode', 'core mode', 'fire mode', 'plasma mode'.")
           MODESPY
+      - name: Show the animation on the home screen
+        run: |
+          python3 - <<'HOMEPY'
+          import pathlib,re
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          # the animation replaces the orb on the home screen
+          H=J/'MainActivity.kt'
+          edit(H,'if (orb == "hud") Hud(NovaState.listening, tap) else Orb(orb, NovaState.listening, 300.dp, tap)','''if (Modes.on(c)) androidx.compose.ui.viewinterop.AndroidView(
+                      factory = { ModeView(it) },
+                      update = { view -> view.setOnClickListener { tap() } },
+                      modifier = Modifier.size(300.dp)
+                  ) else if (orb == "hud") Hud(NovaState.listening, tap) else Orb(orb, NovaState.listening, 300.dp, tap)''')
+          if 'import androidx.compose.foundation.layout.size\n' not in H.read_text() and 'import androidx.compose.foundation.layout.*' not in H.read_text():
+              edit(H,'\nimport ','\nimport androidx.compose.foundation.layout.size\nimport ')
+          M=J/'ModeView.kt'
+          edit(M,'        NovaCharacter.command(c, if (on) "character on" else "character off")\n','')
+          edit(M,'val pick = names.indexOfFirst { t == it.lowercase() + " mode" }','val pick = names.indexOfFirst { Regex("^" + it.lowercase() + " (mode|aakk?u|akk?u|animation)$").matches(t) }')
+          # one settings button steps through Off and the five modes
+          S=J/'NovaSettings.kt'; s=S.read_text()
+          a=s.index('            val modes = androidx.compose.runtime.remember'); b=s.index('            })\n',a)+len('            })\n')
+          S.write_text(s[:a]+'''            val style = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(if (Modes.on(c)) Modes.current(c) else -1) }
+                      Item("\\u25C9", "Home animation: " + (if (style.value < 0) "OFF" else Modes.names[style.value]), onClick = {
+                          val next = if (style.value >= 4) -1 else style.value + 1
+                          Modes.command(c, if (next < 0) "modes off" else Modes.names[next].lowercase() + " mode")
+                          style.value = next
+                      })
+          '''+s[b:])
+          HOMEPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
