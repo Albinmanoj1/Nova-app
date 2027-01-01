@@ -4701,6 +4701,275 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Add on-device Gemma offline chat
+        run: |
+          set -euo pipefail
+          python3 - <<'GEMMAPY'
+          from pathlib import Path
+          import re
+
+          root = Path('NOVA-GITHUB-FIXED')
+          java = root / 'app/src/main/java/com/nova/assistant'
+          gradle = root / 'app/build.gradle.kts'
+          main = java / 'MainActivity.kt'
+          chat = java / 'ChatActivity.kt'
+
+          # Add the current Google AI Edge Android runtime.
+          gs = gradle.read_text(encoding='utf-8')
+          dep = '    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")'
+          if dep not in gs:
+              needle = '    implementation("com.google.mlkit:text-recognition:16.0.1")'
+              if gs.count(needle) != 1:
+                  raise SystemExit('Gemma patch: ML Kit dependency anchor not found exactly once')
+              gs = gs.replace(needle, needle + '\n' + dep)
+              gradle.write_text(gs, encoding='utf-8')
+
+          (java / 'Gemma.kt').write_text(r'''package com.nova.assistant
+
+          import android.content.Context
+          import android.os.Environment
+          import com.google.ai.edge.litertlm.Backend
+          import com.google.ai.edge.litertlm.Contents
+          import com.google.ai.edge.litertlm.Engine
+          import com.google.ai.edge.litertlm.EngineConfig
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.security.MessageDigest
+
+          /** On-device Gemma model manager. Model is downloaded separately, never bundled in the APK. */
+          object Gemma {
+              private const val MODEL = "gemma-4-E2B-it.litertlm"
+              private const val URL_MODEL = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/ede668971f861a65666e265de790432a3fb1f5c7/gemma-4-E2B-it.litertlm"
+              private const val SHA256 = "ab7838cdfc8f77e54d8ca45eadceb20452d9f01e4bfade03e5dce27911b27e42"
+              private const val EXPECTED_BYTES = 2_580_000_000L
+              @Volatile var progress: Float = 0f
+                  private set
+              @Volatile var status: String = "Gemma model not downloaded"
+                  private set
+              @Volatile private var downloading = false
+              @Volatile private var cancelled = false
+              @Volatile private var engine: Engine? = null
+              @Volatile private var conversation: com.google.ai.edge.litertlm.Conversation? = null
+              private val lock = Any()
+
+              private fun file(c: Context): File {
+                  val dir = c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: c.filesDir
+                  return File(dir, MODEL)
+              }
+              fun isReady(c: Context): Boolean = file(c).let { it.isFile && it.length() > 2_000_000_000L }
+              fun isDownloading() = downloading
+              fun status(c: Context): String = if (isReady(c)) "Gemma ready — offline chat available" else status
+
+              fun download(c: Context, update: (String, Float) -> Unit) {
+                  if (downloading) return
+                  if (isReady(c)) { status = "Gemma already downloaded"; update(status, 1f); return }
+                  val target = file(c)
+                  target.parentFile?.mkdirs()
+                  val free = target.parentFile?.usableSpace ?: c.filesDir.usableSpace
+                  if (free < EXPECTED_BYTES + 300_000_000L) {
+                      status = "Not enough free storage. Need about 3 GB."
+                      update(status, 0f); return
+                  }
+                  downloading = true
+                  cancelled = false
+                  status = "Connecting to model host…"
+                  update(status, 0f)
+                  Thread {
+                      var connection: HttpURLConnection? = null
+                      val temp = File(target.parentFile, MODEL + ".part")
+                      try {
+                          connection = (URL(URL_MODEL).openConnection() as HttpURLConnection).apply {
+                              connectTimeout = 30000
+                              readTimeout = 60000
+                              instanceFollowRedirects = true
+                              setRequestProperty("User-Agent", "NOVA-Android")
+                              connect()
+                          }
+                          if (connection.responseCode !in 200..299) error("Download server: HTTP ${connection.responseCode}")
+                          val total = connection.contentLengthLong.takeIf { it > 0 } ?: EXPECTED_BYTES
+                          connection.inputStream.use { input ->
+                              FileOutputStream(temp).use { output ->
+                                  val buf = ByteArray(1024 * 1024)
+                                  var count: Int
+                                  var done = 0L
+                                  while (input.read(buf).also { count = it } != -1) {
+                                      if (cancelled) error("Download cancelled")
+                                      output.write(buf, 0, count)
+                                      done += count
+                                      progress = (done.toDouble() / total).toFloat().coerceIn(0f, 0.99f)
+                                      status = "Downloading Gemma: ${(done / 1_000_000)} MB / ${(total / 1_000_000)} MB"
+                                      update(status, progress)
+                                  }
+                              }
+                          }
+                          if (temp.length() < 2_000_000_000L) error("Downloaded file is incomplete")
+                          val digest = MessageDigest.getInstance("SHA-256")
+                          temp.inputStream().use { input ->
+                              val buf = ByteArray(1024 * 1024)
+                              var n: Int
+                              while (input.read(buf).also { n = it } != -1) digest.update(buf, 0, n)
+                          }
+                          val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                          if (!actual.equals(SHA256, true)) error("Model checksum failed. Delete and retry.")
+                          if (!temp.renameTo(target)) {
+                              temp.copyTo(target, overwrite = true)
+                              temp.delete()
+                          }
+                          progress = 1f
+                          status = "Gemma downloaded and verified"
+                          update(status, 1f)
+                      } catch (e: Exception) {
+                          temp.delete()
+                          progress = 0f
+                          status = e.message ?: "Gemma download failed"
+                          update(status, 0f)
+                      } finally {
+                          connection?.disconnect()
+                          downloading = false
+                      }
+                  }.start()
+              }
+
+              fun cancelDownload() { cancelled = true; status = "Cancelling download…" }
+              fun delete(c: Context) {
+                  synchronized(lock) {
+                      conversation?.close(); conversation = null
+                      engine?.close(); engine = null
+                      file(c).delete()
+                      File(file(c).parentFile, MODEL + ".part").delete()
+                      progress = 0f
+                      status = "Gemma model deleted"
+                  }
+              }
+
+              fun ask(c: Context, prompt: String): String = synchronized(lock) {
+                  if (!isReady(c)) error("Download the Gemma model in Settings first")
+                  if (engine == null) {
+                      status = "Loading Gemma into memory…"
+                      val e = Engine(EngineConfig(modelPath = file(c).absolutePath, backend = Backend.CPU()))
+                      e.initialize()
+                      engine = e
+                      conversation = e.createConversation(
+                          com.google.ai.edge.litertlm.ConversationConfig(
+                              systemInstruction = Contents.of(
+                                  "You are NOVA, a helpful personal phone assistant. Reply briefly and naturally. " +
+                                  "Understand Malayalam and Manglish written in English letters. Reply in the user's language. " +
+                                  "Do not claim to control the phone; phone commands are handled separately."
+                              )
+                          )
+                      )
+                  }
+                  status = "Gemma is ready"
+                  conversation!!.sendMessage(prompt).text
+              }
+          }
+          ''', encoding='utf-8')
+
+          # Route unhandled spoken requests to Gemma when local AI is selected.
+          brain = java / 'Brain.kt'
+          bs = brain.read_text(encoding='utf-8')
+          brain_anchor = '        val cloud = Prefs.b(c, K.CLOUD)'
+          brain_code = '''        if (Prefs.b(c, "gemma_on", false) && Gemma.isReady(c)) {
+                      return try { fin(Gemma.ask(c, raw.trim())) }
+                      catch (e: Exception) { fin("Gemma could not answer: ${e.message?.take(70) ?: "please try again"}") }
+                  }
+          '''
+          if 'Gemma.ask(c, raw.trim())' not in bs:
+              if bs.count(brain_anchor) != 1:
+                  raise SystemExit('Gemma patch: Brain offline/cloud routing anchor not found exactly once')
+              bs = bs.replace(brain_anchor, brain_code + brain_anchor)
+              brain.write_text(bs, encoding='utf-8')
+
+          # Add a compact Gemma control panel to the existing Settings screen.
+          ms = main.read_text(encoding='utf-8')
+          anchor = '        Panel("AI CONNECTION") {'
+          panel = '''        Panel("ON THIS PHONE — GEMMA") {
+              GemmaSettings(c)
+          }
+          '''
+          import_anchor = 'import androidx.compose.material3.MaterialTheme\n'
+          if 'import androidx.compose.material3.LinearProgressIndicator' not in ms:
+              if ms.count(import_anchor) != 1:
+                  raise SystemExit('Gemma patch: Compose import anchor not found exactly once')
+              ms = ms.replace(import_anchor, import_anchor + 'import androidx.compose.material3.LinearProgressIndicator\n')
+          ms = ms.replace('"Offline: local commands only"', '"Offline: Gemma AI + phone commands (model required)"')
+          if 'GemmaSettings(c)' not in ms:
+              if ms.count(anchor) != 1:
+                  raise SystemExit('Gemma patch: AI CONNECTION settings anchor not found exactly once')
+              ms = ms.replace(anchor, panel + anchor)
+          if 'fun GemmaSettings(c: Context)' not in ms:
+              ms += r'''
+
+          @Composable
+          fun GemmaSettings(c: Context) {
+              var enabled by remember { mutableStateOf(Prefs.b(c, "gemma_on", false)) }
+              var status by remember { mutableStateOf(Gemma.status(c)) }
+              var progress by remember { mutableStateOf(if (Gemma.isReady(c)) 1f else Gemma.progress) }
+              ToggleRow("Use Gemma on this phone", "Local AI chat without internet after model download", enabled) {
+                  enabled = it
+                  Prefs.putB(c, "gemma_on", it)
+              }
+              Text(status, color = DIM, fontSize = 12.sp)
+              if (progress > 0f && progress < 1f) {
+                  LinearProgressIndicator(progress = progress, modifier = Modifier.fillMaxWidth())
+                  Text("${(progress * 100).toInt()}%", color = DIM, fontSize = 11.sp)
+              }
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  NovaButton(if (Gemma.isDownloading()) "CANCEL" else if (Gemma.isReady(c)) "DOWNLOADED" else "DOWNLOAD GEMMA (2.58 GB)", Modifier.weight(1f), filled = true) {
+                      if (Gemma.isDownloading()) Gemma.cancelDownload()
+                      else Gemma.download(c) { s, p ->
+                          android.os.Handler(android.os.Looper.getMainLooper()).post { status = s; progress = p }
+                      }
+                  }
+                  NovaButton("DELETE", Modifier.weight(1f), filled = false) {
+                      Gemma.delete(c)
+                      status = Gemma.status(c); progress = 0f
+                  }
+              }
+              if (Gemma.isReady(c)) Text("Model verified. Local text chat can work offline.", color = CYAN, fontSize = 12.sp)
+              Text("Requires about 3 GB free storage and a compatible phone with enough RAM. Download once over Wi‑Fi.", color = DIM, fontSize = 11.sp)
+          }
+          '''
+          main.write_text(ms, encoding='utf-8')
+
+          # Route text-only chat through local Gemma when the user selects it.
+          if chat.exists():
+              cs = chat.read_text(encoding='utf-8')
+              old = '''                      val result = runCatching {
+                          val p = Providers.current(c)
+                          if (p == "anthropic") claude(c, turns)
+                          else try {
+                              if (p == "gemini") gemini(c, turns) else compatible(c, p, turns)
+                          } catch (e: Exception) {
+                              if (!hasClaude) throw e
+                              claude(c, turns)
+                          }
+                      }'''
+              new = '''                      val result = runCatching {
+                          if (Prefs.b(c, "gemma_on", false)) {
+                              if (mine.photo != null) error("Local Gemma text model cannot analyse photos. Turn off Gemma to use cloud photo chat.")
+                              Gemma.ask(c, turns.joinToString("\\n") { (if (it.mine) "User: " else "NOVA: ") + it.text } + "\\nNOVA:")
+                          } else {
+                              val p = Providers.current(c)
+                              if (p == "anthropic") claude(c, turns)
+                              else try {
+                                  if (p == "gemini") gemini(c, turns) else compatible(c, p, turns)
+                              } catch (e: Exception) {
+                                  if (!hasClaude) throw e
+                                  claude(c, turns)
+                              }
+                          }
+                      }'''
+              if 'Gemma.ask(c, turns.joinToString' not in cs:
+                  if cs.count(old) != 1:
+                      raise SystemExit('Gemma patch: ChatActivity provider dispatch anchor not found exactly once')
+                  cs = cs.replace(old, new)
+                  chat.write_text(cs, encoding='utf-8')
+
+          print('Gemma runtime, verified model download, settings controls, and local text-chat routing added')
+          GEMMAPY
       - name: Build APK
         run: |
           cd NOVA-GITHUB-FIXED
