@@ -5032,6 +5032,34 @@ jobs:
         ''',encoding='utf-8')
         print('NOVA chat file and ZIP attachment support added')
         FILEPY
+    - name: Add NOVA error repair and full YAML generator
+      run: |
+        python3 - <<'FIXERRORPY'
+        from pathlib import Path
+        C=Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/ChatActivity.kt')
+        s=C.read_text(encoding='utf-8')
+        anchor='''                            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("Message NOVA…") }, maxLines = 6,
+                                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Color.Transparent, focusedBorderColor = Color.Transparent,
+                                    unfocusedTextColor = Ui.ink, focusedTextColor = Ui.ink, cursorColor = Color(0xFF9CC7FF)))
+        '''
+        assert s.count(anchor)==1, f'Error repair UI anchor expected once, found {s.count(anchor)}'
+        button='''                            Button(
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !PhotoChat.busy && (text.isNotBlank() || photo != null),
+                                onClick = {
+                                    val original = text
+                                    val attachedPhoto = photo
+                                    val task = """You are NOVA's Android build-repair engineer. Analyse the supplied GitHub Actions error log, screenshot, Kotlin/Gradle/YAML source, and attached project files. Identify the root cause, not just the last error. Give a short diagnosis, then provide the COMPLETE corrected file requested by the user. If a build.yml/workflow is attached or requested, output the FULL valid GitHub Actions YAML from the first line to the last line, preserving existing working steps, secrets references, package names, workflow name and build/release behaviour. Do not output snippets, placeholders, omitted sections, or invented repository facts. Keep unrelated functionality unchanged. Check YAML indentation and Kotlin syntax carefully. If the source files needed are missing, clearly say which exact file is needed instead of fabricating a full workflow. Do not claim that a build was tested unless it actually was.\n\nUSER ERROR / FILE CONTENTS:\n""" + original
+                                    text = ""
+                                    photo = null
+                                    PhotoChat.send(c, task, attachedPhoto) { text = original; photo = attachedPhoto }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9CC7FF), contentColor = Color(0xFF101827))
+                            ) { Text("Fix Error & Generate Full YAML") }
+        '''
+        C.write_text(s.replace(anchor, anchor + button, 1), encoding='utf-8')
+        print('NOVA Fix Error & Generate Full YAML feature added')
+        FIXERRORPY
     - name: Restore signing key
       env:
         KEY: ${{ secrets.KEYSTORE }}
