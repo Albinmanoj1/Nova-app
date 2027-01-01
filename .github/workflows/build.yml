@@ -4963,9 +4963,21 @@ jobs:
                           }
                       }'''
               if 'Gemma.ask(c, turns.joinToString' not in cs:
-                  if cs.count(old) != 1:
-                      raise SystemExit('Gemma patch: ChatActivity provider dispatch anchor not found exactly once')
-                  cs = cs.replace(old, new)
+                  # Match the provider-dispatch block independent of indentation.
+                  source_lines = cs.splitlines(keepends=True)
+                  needle_lines = [line.strip() for line in old.splitlines()]
+                  matches = []
+                  for i in range(len(source_lines) - len(needle_lines) + 1):
+                      if [line.strip() for line in source_lines[i:i + len(needle_lines)]] == needle_lines:
+                          matches.append(i)
+                  if len(matches) != 1:
+                      raise SystemExit('Gemma patch: ChatActivity provider dispatch block not found uniquely; found ' + str(len(matches)))
+                  i = matches[0]
+                  indent = source_lines[i][:len(source_lines[i]) - len(source_lines[i].lstrip())]
+                  replacement = []
+                  for line in textwrap.dedent(new).splitlines(keepends=True):
+                      replacement.append(indent + line if line.strip() else line)
+                  cs = ''.join(source_lines[:i] + replacement + source_lines[i + len(needle_lines):])
                   chat.write_text(cs, encoding='utf-8')
 
           print('Gemma runtime, verified model download, settings controls, and local text-chat routing added')
