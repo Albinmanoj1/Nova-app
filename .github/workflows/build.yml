@@ -4863,7 +4863,7 @@ jobs:
                       )
                   }
                   status = "Gemma is ready"
-                  conversation!!.sendMessage(prompt).text
+                  conversation!!.sendMessage(prompt).toString()
               }
           }
           ''', encoding='utf-8')
@@ -4978,6 +4978,9 @@ jobs:
                   replacement = []
                   for line in textwrap.dedent(new).splitlines(keepends=True):
                       replacement.append(indent + line if line.strip() else line)
+                  # Keep the following main.post statement on its own Kotlin line.
+                  if replacement and not replacement[-1].endswith(('\n', '\r')):
+                      replacement[-1] += '\n'
                   cs = ''.join(source_lines[:i] + replacement + source_lines[i + len(needle_lines):])
                   chat.write_text(cs, encoding='utf-8')
 
