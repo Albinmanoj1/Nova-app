@@ -4983,6 +4983,32 @@ jobs:
 
           print('Gemma runtime, verified model download, settings controls, and local text-chat routing added')
           GEMMAPY
+      - name: Align Android Gradle Plugin and compile SDK
+        run: |
+          set -euo pipefail
+          python3 - <<'TOOLCHAIN'
+          from pathlib import Path
+          root = Path("NOVA-GITHUB-FIXED")
+          root_gradle = root / "build.gradle.kts"
+          app_gradle = root / "app/build.gradle.kts"
+          if not root_gradle.exists() or not app_gradle.exists():
+              raise SystemExit("NOVA Gradle files not found")
+          r = root_gradle.read_text(encoding="utf-8")
+          old = 'id("com.android.application") version "8.5.2" apply false'
+          new = 'id("com.android.application") version "8.7.3" apply false'
+          if old in r:
+              r = r.replace(old, new, 1)
+          elif new not in r:
+              raise SystemExit("Android Gradle Plugin declaration not found")
+          root_gradle.write_text(r, encoding="utf-8")
+          a = app_gradle.read_text(encoding="utf-8")
+          if "compileSdk = 34" in a:
+              a = a.replace("compileSdk = 34", "compileSdk = 35", 1)
+          elif "compileSdk = 35" not in a:
+              raise SystemExit("compileSdk declaration not found")
+          app_gradle.write_text(a, encoding="utf-8")
+          print("Android Gradle Plugin 8.7.3 and compileSdk 35 configured")
+          TOOLCHAIN
       - name: Build APK
         run: |
           cd NOVA-GITHUB-FIXED
