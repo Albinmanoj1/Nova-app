@@ -4588,6 +4588,52 @@ jobs:
           edit(H,'Bubble: bubble on, bubble off\n','Bubble: bubble on, bubble off\nPlaces: nearest petrol pump, hospital near me, directions to Kochi\nFollow up: follow up with Ravi in 2 days\n')
           edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. For places use 'nearest' and the place, or 'directions to' and the place. To chase a reply use 'follow up with NAME in 2 days'.")
           NEARPY
+      - name: Add Edit in Gemini button
+        run: |
+          python3 - <<'GEMSHPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'GeminiShare.kt').write_text(r'''package com.nova.assistant
+
+          import android.content.ClipData
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.widget.Toast
+          import androidx.core.content.FileProvider
+          import java.io.File
+
+          /** Hands the chosen photo (and what was typed) to the Gemini app for editing. */
+          object GeminiShare {
+              fun send(c: Context, photo: Bitmap?, wish: String) {
+                  if (photo == null) {
+                      Toast.makeText(c, "Pick a photo first with Gallery or Camera.", Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  try {
+                      val file = File(c.getExternalFilesDir(null), "gemini_edit.jpg")
+                      file.outputStream().use { photo.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+                      val uri = FileProvider.getUriForFile(c, c.packageName + ".fileprovider", file)
+                      val intent = Intent(Intent.ACTION_SEND).setType("image/jpeg")
+                          .putExtra(Intent.EXTRA_STREAM, uri)
+                          .putExtra(Intent.EXTRA_TEXT, wish.ifBlank { "Edit this photo: " })
+                          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                      intent.clipData = ClipData.newRawUri("photo", uri)
+                      try {
+                          c.startActivity(Intent(intent).setPackage("com.google.android.apps.bard"))
+                      } catch (e: Exception) {
+                          c.startActivity(Intent.createChooser(intent, "Edit with"))
+                      }
+                  } catch (e: Exception) {
+                      Toast.makeText(c, "Could not share the photo.", Toast.LENGTH_LONG).show()
+                  }
+              }
+          }
+          ''')
+          edit(J/'ChatActivity.kt','TextButton(onClick = { document.launch("application/pdf") }) { Text("PDF") }','TextButton(onClick = { document.launch("application/pdf") }) { Text("PDF") }\n            TextButton(onClick = { GeminiShare.send(c, photo, text) }) { Text("Edit in Gemini") }')
+          GEMSHPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
