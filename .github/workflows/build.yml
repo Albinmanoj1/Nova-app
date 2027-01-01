@@ -4707,6 +4707,7 @@ jobs:
           python3 - <<'GEMMAPY'
           from pathlib import Path
           import re
+          import textwrap
 
           root = Path('NOVA-GITHUB-FIXED')
           java = root / 'app/src/main/java/com/nova/assistant'
