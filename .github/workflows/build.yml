@@ -3004,6 +3004,246 @@ jobs:
             fun openCamera() {''')
         edit(C,'TextButton(onClick = { pick.launch("image/*") }) { Text("Gallery") }','TextButton(onClick = { pick.launch("image/*") }) { Text("Gallery") }\n            TextButton(onClick = { document.launch("application/pdf") }) { Text("PDF") }')
         PDFPY
+    - name: Upgrade NOVA Chat to full AI Studio
+      run: |
+        python3 - <<'CHATPY'
+        import pathlib
+        J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+        
+        def edit(p, old, new, count=1):
+            s=p.read_text(encoding='utf-8')
+            n=s.count(old)
+            if n != count:
+                raise SystemExit(f'{p.name}: expected {count} matches, found {n}: {old[:100]!r}')
+            p.write_text(s.replace(old,new,count),encoding='utf-8')
+        
+        C=J/'ChatActivity.kt'
+        # Imports for voice, sharing, clipboard and richer rendering.
+        edit(C,'import android.content.ContentValues\n','import android.content.ContentValues\nimport android.content.Intent\nimport android.speech.RecognizerIntent\nimport android.content.ClipData\nimport android.content.ClipboardManager\n')
+        edit(C,'import androidx.compose.foundation.background\n','import androidx.compose.foundation.background\nimport androidx.compose.foundation.border\nimport androidx.compose.foundation.clickable\n')
+        edit(C,'import androidx.compose.material3.*\n','import androidx.compose.material3.*\nimport androidx.compose.ui.graphics.Color\nimport androidx.compose.ui.text.font.FontFamily\nimport androidx.compose.ui.text.font.FontWeight\nimport androidx.compose.ui.unit.sp\n')
+        # Give every provider a stronger ChatGPT-style instruction and a longer rolling context.
+        edit(C,'private const val SYSTEM = "You are a helpful chat assistant. Reply in the user\'s language. Use plain text."',
+            'private const val SYSTEM = "You are NOVA, a capable helpful AI assistant. Understand the user intent, answer accurately and naturally, and reply in the user\'s language. Use clear Markdown when useful. For programming, provide complete runnable code when requested, explain errors, and format code inside fenced code blocks with a language label. For maths, show steps. For images and PDFs, describe only what you can actually inspect. Never claim to have performed actions or accessed files you cannot access."')
+        edit(C,'val past = log.toList().takeLast(10)','val past = log.toList().takeLast(30)')
+        # Add code-aware response rendering above ChatActivity.
+        anchor='class ChatActivity : ComponentActivity() {'
+        helper=r'''        @Composable
+                private fun NovaMessageText(value: String) {
+                    val pattern = Regex("```([A-Za-z0-9_+.-]*)\\s*\\n?([\\s\\S]*?)```")
+                    val matches = pattern.findAll(value).toList()
+                    if (matches.isEmpty()) {
+                        SelectionContainer { Text(value, color = Ui.ink, lineHeight = 22.sp) }
+                        return
+                    }
+                    var cursor = 0
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        matches.forEach { m ->
+                            if (m.range.first > cursor) {
+                                SelectionContainer { Text(value.substring(cursor, m.range.first).trimEnd(), color = Ui.ink, lineHeight = 22.sp) }
+                            }
+                            val code = m.groupValues[2].trimEnd()
+                            Column(Modifier.fillMaxWidth().background(Color(0xFF10141D), RoundedCornerShape(12.dp))
+                                .border(1.dp, Color(0xFF303746), RoundedCornerShape(12.dp)).padding(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(m.groupValues[1].ifBlank { "CODE" }.uppercase(), Modifier.weight(1f), color = Color(0xFF9AA8C5), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    TextButton(onClick = {
+                                        val cm = LocalContext.current.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("NOVA code", code))
+                                    }) { Text("COPY", color = Color(0xFF9CC7FF), fontSize = 11.sp) }
+                                }
+                                SelectionContainer { Text(code, color = Color(0xFFE6EDF7), fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp) }
+                            }
+                            cursor = m.range.last + 1
+                        }
+                        if (cursor < value.length) SelectionContainer { Text(value.substring(cursor).trimStart(), color = Ui.ink, lineHeight = 22.sp) }
+                    }
+                }
+        
+        '''
+        # avoid composable LocalContext inside onClick: use clipboard before callback via val c
+        helper=helper.replace('''                            TextButton(onClick = {
+                                        val cm = LocalContext.current.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("NOVA code", code))
+                                    })''','''                            val context = LocalContext.current
+                                    TextButton(onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("NOVA code", code))
+                                        android.widget.Toast.makeText(context, "Code copied", android.widget.Toast.LENGTH_SHORT).show()
+                                    })''')
+        edit(C,anchor,helper+anchor)
+        # Add voice recognizer launcher and language handling.
+        edit(C,'    val list = rememberLazyListState()\n','''    val list = rememberLazyListState()
+                    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                        if (result.resultCode == android.app.Activity.RESULT_OK) {
+                            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                            if (!spoken.isNullOrBlank()) text = listOf(text, spoken).filter { it.isNotBlank() }.joinToString(" ")
+                        }
+                    }
+                    fun startVoice() {
+                        try {
+                            val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                val saved = Prefs.s(c, K.LANG, "ml-IN")
+                                val tag = when {
+                                    saved.contains("Malayalam", true) -> "ml-IN"
+                                    saved.contains("Hindi", true) -> "hi-IN"
+                                    saved.contains("English", true) -> "en-IN"
+                                    else -> saved
+                                }
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to NOVA")
+                            }
+                            voice.launch(i)
+                        } catch (e: Exception) {
+                            android.widget.Toast.makeText(c, "Voice input is not available on this phone.", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+        ''')
+        # Replace complete ChatScreen UI column region.
+        start='''            Column(Modifier.fillMaxSize().background(Ui.page).padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("NOVA Chat", Modifier.weight(1f), color = Ui.ink, style = MaterialTheme.typography.titleLarge)
+                            androidx.compose.foundation.layout.Row {
+                                TextButton(onClick = { c.startActivity(android.content.Intent(c, HistoryActivity::class.java)) }) { Text("History") }
+                                TextButton(onClick = { PhotoChat.log.clear(); History.save(c, emptyList()) }, enabled = !PhotoChat.busy) { Text("New chat") }
+                            }
+                        }
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
+                            items(PhotoChat.log) { m ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {
+                                    Column(Modifier.background(Ui.card, RoundedCornerShape(16.dp)).padding(12.dp)) {
+                                        m.photo?.let { Image(it.asImageBitmap(), "photo", Modifier.size(200.dp)) }
+                                        SelectionContainer { Text(m.text, color = Ui.ink) }
+                                    }
+                                }
+                            }
+                        }
+                        if (PhotoChat.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        photo?.let {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Image(it.asImageBitmap(), "selected", Modifier.size(72.dp))
+                                TextButton(onClick = { photo = null }) { Text("Remove") }
+                            }
+                        }
+                        Row {
+                            TextButton(onClick = { pick.launch("image/*") }) { Text("Gallery") }
+                            TextButton(onClick = { document.launch("application/pdf") }) { Text("PDF") }
+                            TextButton(onClick = {
+                                if (c.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
+                                else perm.launch(Manifest.permission.CAMERA)
+                            }) { Text("Camera") }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 4)
+                            TextButton(enabled = !PhotoChat.busy && (text.isNotBlank() || photo != null), onClick = {
+                                val t = text
+                                val p = photo
+                                text = ""
+                                photo = null
+                                PhotoChat.send(c, t, p) { text = t; photo = p }
+                            }) { Text("Send") }
+                        }
+                    }
+        '''
+        new='''            Column(Modifier.fillMaxSize().background(Ui.page)) {
+                        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("NOVA", color = Ui.ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
+                            Text("  AI Studio", color = Color(0xFF9CC7FF), fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { c.startActivity(android.content.Intent(c, HistoryActivity::class.java)) }) { Text("History") }
+                            TextButton(onClick = { PhotoChat.log.clear(); History.save(c, emptyList()) }, enabled = !PhotoChat.busy) { Text("＋") }
+                        }
+                        HorizontalDivider(color = Ui.card)
+                        if (PhotoChat.log.isEmpty()) {
+                            Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                Text("✦", color = Color(0xFF9CC7FF), fontSize = 42.sp)
+                                Text("What can I help with?", color = Ui.ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Ask, create, learn, code or explore.", color = Color(0xFF929BAA), fontSize = 13.sp)
+                                Spacer(Modifier.height(18.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("Explain a topic", "Write code", "Summarise a PDF").forEach { suggestion ->
+                                        Surface(color = Ui.card, shape = RoundedCornerShape(14.dp), modifier = Modifier.clickable { text = suggestion }) {
+                                            Text(suggestion, color = Ui.ink, fontSize = 11.sp, modifier = Modifier.padding(10.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        } else LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), state = list,
+                            contentPadding = PaddingValues(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(PhotoChat.log) { m ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.mine) Arrangement.End else Arrangement.Start,
+                                    verticalAlignment = Alignment.Top) {
+                                    Column(Modifier.widthIn(max = 330.dp).background(if (m.mine) Color(0xFF243247) else Ui.card,
+                                        RoundedCornerShape(if (m.mine) 18.dp else 8.dp, 18.dp, 18.dp, 18.dp)).padding(13.dp)) {
+                                        Text(if (m.mine) "YOU" else "NOVA", color = if (m.mine) Color(0xFFB9D8FF) else Color(0xFF9CC7FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        m.photo?.let { Image(it.asImageBitmap(), "attachment", Modifier.fillMaxWidth().heightIn(max = 240.dp).padding(top = 8.dp)) }
+                                        Spacer(Modifier.height(5.dp))
+                                        NovaMessageText(m.text)
+                                        if (!m.mine) {
+                                            TextButton(onClick = {
+                                                val cm = c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText("NOVA reply", m.text))
+                                                android.widget.Toast.makeText(c, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+                                            }) { Text("Copy", color = Color(0xFF9CC7FF), fontSize = 11.sp) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (PhotoChat.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Color(0xFF9CC7FF))
+                        photo?.let {
+                            Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Image(it.asImageBitmap(), "Selected attachment", Modifier.size(58.dp))
+                                Text("Attachment ready", Modifier.weight(1f).padding(start = 10.dp), color = Ui.ink, fontSize = 12.sp)
+                                TextButton(onClick = { photo = null }) { Text("Remove") }
+                            }
+                        }
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
+                            .background(Ui.card, RoundedCornerShape(22.dp)).border(1.dp, Color(0xFF394354), RoundedCornerShape(22.dp)).padding(8.dp)) {
+                            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("Message NOVA…") }, maxLines = 6,
+                                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Color.Transparent, focusedBorderColor = Color.Transparent,
+                                    unfocusedTextColor = Ui.ink, focusedTextColor = Ui.ink, cursorColor = Color(0xFF9CC7FF)))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { pick.launch("image/*") }) { Text("＋ Photo") }
+                                TextButton(onClick = { document.launch("application/pdf") }) { Text("PDF") }
+                                TextButton(onClick = {
+                                    if (c.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
+                                    else perm.launch(Manifest.permission.CAMERA)
+                                }) { Text("Camera") }
+                                        Spacer(Modifier.weight(1f))
+                                TextButton(onClick = { startVoice() }) { Text("🎙") }
+                                Button(enabled = !PhotoChat.busy && (text.isNotBlank() || photo != null),
+                                    onClick = {
+                                        val t = text; val p = photo
+                                        text = ""; photo = null
+                                        PhotoChat.send(c, t, p) { text = t; photo = p }
+                                    }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9CC7FF), contentColor = Color(0xFF101827))) { Text("Send") }
+                            }
+                        }
+                        NavigationBar(containerColor = Ui.card, windowInsets = WindowInsets(0, 0, 0, 0)) {
+                            NavigationBarItem(selected = false, onClick = {
+                                c.startActivity(Intent(c, MainActivity::class.java).putExtra("open_settings", false)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                            }, icon = { Text("⌂") }, label = { Text("Home") })
+                            NavigationBarItem(selected = true, onClick = {}, icon = { Text("✉") }, label = { Text("Chat") })
+                            NavigationBarItem(selected = false, onClick = {
+                                c.startActivity(Intent(c, MainActivity::class.java).putExtra("open_settings", true)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                            }, icon = { Text("⚙") }, label = { Text("Settings") })
+                        }
+                    }
+        '''
+        start='\n'.join(line[8:] if line.startswith('        ') else line for line in start.splitlines())
+        new='\n'.join(line[8:] if line.startswith('        ') else line for line in new.splitlines())
+        if start not in C.read_text():
+            raise SystemExit('ChatScreen UI anchor not found: source may already have changed')
+        edit(C,start,new)
+        # Support opening Settings from the Chat tab's own navigation bar.
+        M=J/'MainActivity.kt'
+        edit(M,'var screen by remember { mutableStateOf(if (Prefs.b(c, K.ONBOARDED)) "main" else "onboard") }','''var screen by remember { mutableStateOf(if (!Prefs.b(c, K.ONBOARDED)) "onboard" else if ((c as? android.app.Activity)?.intent?.getBooleanExtra("open_settings", false) == true) "settings" else "main") }''')
+        print('NOVA Chat AI Studio upgrade applied')
+        CHATPY
     - name: Add face display and phone controls
       run: |
         python3 - <<'HUDPY'
