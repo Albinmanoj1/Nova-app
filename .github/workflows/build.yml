@@ -1,6 +1,6 @@
 name: Build NOVA APK
-true:
-  workflow_dispatch: null
+ on:
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
