@@ -692,49 +692,38 @@ jobs:
           python3 - <<'CLPY'
           d = 'NOVA-GITHUB-FIXED/app/src/main/'
           j = d + 'java/com/nova/assistant/'
-
-          def edit(f, old, new):
-              s = open(f, encoding='utf-8').read()
-              assert s.count(old) == 1, 'claude patch: cannot patch ' + f + ' at: ' + old
-              open(f, 'w', encoding='utf-8').write(s.replace(old, new))
-
           P = j + 'Providers.kt'
-          edit(P, '"openrouter" to "https://openrouter.ai/api/v1")', '"openrouter" to "https://openrouter.ai/api/v1", "anthropic" to "https://api.anthropic.com/v1")')
-          edit(P, '.url(url).header("Authorization", "Bearer $key")\n', '.url(url)\n        if ("api.anthropic.com" in url) b.header("x-api-key", key).header("anthropic-version", "2023-06-01")\n        else b.header("Authorization", "Bearer $key")\n')
-          edit(P, '"openrouter" to "OpenRouter")', '"openrouter" to "OpenRouter", "anthropic" to "Claude")')
-          edit(P, '"openrouter" to "https://openrouter.ai/keys")', '"openrouter" to "https://openrouter.ai/keys", "anthropic" to "https://platform.claude.com/settings/keys")')
-          edit(P, 'callTimeout(45, TimeUnit.SECONDS)', 'readTimeout(45, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS)')
-          # Gemini fails (limit etc.) -> Claude, if a Claude key is saved
-          edit(P, 'val out = Gemini.ask(key, model, sys, history, user)', '''val out = try {
-                          Gemini.ask(key, model, sys, history, user)
-                      } catch (e: Exception) {
-                          if (Prefs.s(c, "key_anthropic").isBlank()) throw e
-                          asJson(claude(c, sys, history.flatMap { listOf(msg("user", it.first), msg("assistant", it.second)) } + msg("user", user)))
-                      }''')
-          edit(P, '        val model = Prefs.s(c, "model_$p")\n        if (model.isBlank()) error', '''        if (p == "anthropic") {
-                      val out = asJson(claude(c, sys, history.flatMap { listOf(msg("user", it.first), msg("assistant", it.second)) } + msg("user", user)))
-                      return if (found.isEmpty()) out else chatOnly(out)
-                  }
-                  val model = Prefs.s(c, "model_$p")
-                  if (model.isBlank()) error''')
-          edit(P, '    private fun chatOnly(', '''    fun msg(role: String, content: Any): JSONObject = JSONObject().put("role", role).put("content", content)
 
-              fun claude(c: Context, system: String, msgs: List<JSONObject>): String {
-                  val body = JSONObject().put("model", Prefs.s(c, "model_anthropic").ifBlank { "claude-haiku-5-5" })
-                      .put("max_tokens", 2048).put("system", system).put("messages", JSONArray(msgs))
-                  val a = call("https://api.anthropic.com/v1/messages", Prefs.s(c, "key_anthropic"), body).getJSONArray("content")
-                  return (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("type") == "text" }
-                      .joinToString("") { it.getString("text") }
-              }
-
-              private fun asJson(text: String): String {
-                  val a = text.indexOf('{')
-                  val z = text.lastIndexOf('}')
-                  return if (a >= 0 && z > a) text.substring(a, z + 1)
-                      else JSONObject().put("action", "chat").put("say", text).toString()
-              }
-
-              private fun chatOnly(''')
+          # Keep the existing provider implementation; add only helpers needed by PhotoChat.
+          s = open(P, encoding='utf-8').read()
+          if 'fun claude(c: Context, system: String, msgs: List<JSONObject>)' not in s:
+              anchor = '    private fun chatOnly('
+              if s.count(anchor) != 1:
+                  raise SystemExit('Providers.kt: chatOnly() insertion point not found exactly once')
+              helper = '\n'.join([
+                  '    fun msg(role: String, content: Any): JSONObject = JSONObject().put("role", role).put("content", content)',
+                  '',
+                  '    fun claude(c: Context, system: String, msgs: List<JSONObject>): String {',
+                  '        val key = Prefs.s(c, "key_anthropic")',
+                  '        val model = Prefs.s(c, "model_anthropic")',
+                  '        if (key.isBlank()) error("Add your Claude API key in Settings")',
+                  '        if (model.isBlank()) error("Enter a Claude model ID in Settings")',
+                  '        val body = JSONObject().put("model", model).put("max_tokens", 2048).put("system", system).put("messages", JSONArray(msgs))',
+                  '        val result = call("https://api.anthropic.com/v1/messages", key, body)',
+                  '        val content = result.getJSONArray("content")',
+                  '        return (0 until content.length()).map { content.getJSONObject(it) }.filter { it.optString("type") == "text" }.joinToString("") { it.optString("text") }',
+                  '    }',
+                  '',
+                  '    private fun asJson(text: String): String {',
+                  '        val a = text.indexOf('{')',
+                  '        val z = text.lastIndexOf('}')',
+                  '        return if (a >= 0 && z > a) text.substring(a, z + 1) else JSONObject().put("action", "chat").put("say", text).toString()',
+                  '    }',
+                  ''
+              ]) + '\n'
+              s = s.replace(anchor, helper + anchor, 1)
+              open(P, 'w', encoding='utf-8').write(s)
+          print('Claude photo-chat helpers ready')
 
           open(j + 'ChatActivity.kt', 'w', encoding='utf-8').write(r'''package com.nova.assistant
 
