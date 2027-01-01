@@ -4927,6 +4927,111 @@ jobs:
         ''')
         edit(J/'ChatActivity.kt','TextButton(onClick = { document.launch("application/pdf") }) { Text("PDF") }','TextButton(onClick = { document.launch("application/pdf") }) { Text("PDF") }\n            TextButton(onClick = { GeminiShare.send(c, photo, text) }) { Text("Edit in Gemini") }')
         GEMSHPY
+    - name: Add file and ZIP upload to NOVA Chat
+      run: |
+        python3 - <<'FILEPY'
+        import pathlib
+        J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+        C=J/'ChatActivity.kt'
+        s=C.read_text(encoding='utf-8')
+        anchor='            val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->'
+        assert s.count(anchor)==1, 'ChatActivity: file-picker insertion point missing or duplicated'
+        launcher="""            val attachFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) {
+                    try {
+                        val content = ChatFileReader.read(c, uri)
+                        text = (text + "\\n\\n" + content).trim()
+                        android.widget.Toast.makeText(c, \"File added to message\", android.widget.Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        android.widget.Toast.makeText(c, \"Could not read this file: ${e.message}\", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        """
+        s=s.replace(anchor,launcher+anchor,1)
+        button='                                TextButton(onClick = { document.launch(\"application/pdf\") }) { Text(\"PDF\") }'
+        assert s.count(button)==1, 'ChatActivity: PDF shortcut anchor missing or duplicated'
+        s=s.replace(button,button+'\n                                TextButton(onClick = { attachFile.launch(arrayOf(\"*/*\")) }) { Text(\"＋ File\") }',1)
+        C.write_text(s,encoding='utf-8')
+        (J/'ChatFileReader.kt').write_text(r'''package com.nova.assistant
+
+        import android.content.Context
+        import android.net.Uri
+        import android.provider.OpenableColumns
+        import java.util.zip.ZipInputStream
+        import java.io.ByteArrayOutputStream
+        import java.io.InputStream
+
+        /** Reads text/code/config files and extracts readable project files from ZIP archives. */
+        object ChatFileReader {
+            // Allow up to 500 KB of readable text per attachment / ZIP project.
+            private const val MAX_TOTAL = 500_000
+            private const val MAX_FILE = 500_000
+            private fun limited(input: InputStream, max: Int): ByteArray {
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var left = max
+                while (left > 0) {
+                    val n = input.read(buffer, 0, minOf(buffer.size, left))
+                    if (n <= 0) break
+                    out.write(buffer, 0, n)
+                    left -= n
+                }
+                return out.toByteArray()
+            }
+
+            private val textExt = setOf("txt", "md", "markdown", "yml", "yaml", "json", "xml", "kt", "kts", "java", "py", "js", "ts", "tsx", "jsx", "html", "css", "gradle", "properties", "sh", "bat", "toml", "ini", "csv", "sql", "dart", "c", "h", "cpp", "hpp", "go", "rs", "swift")
+
+            private fun name(c: Context, uri: Uri): String = try {
+                c.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cur ->
+                    if (cur.moveToFirst()) cur.getString(0) else "attached_file"
+                } ?: "attached_file"
+            } catch (_: Exception) { "attached_file" }
+
+            fun read(c: Context, uri: Uri): String {
+                val filename = name(c, uri)
+                val lower = filename.lowercase()
+                if (lower.endsWith(".zip")) return readZip(c, uri, filename)
+                val ext = lower.substringAfterLast('.', "")
+                if (ext !in textExt) throw IllegalArgumentException("Supported: YAML, ZIP, source code, JSON, XML, TXT and Markdown")
+                val raw = c.contentResolver.openInputStream(uri)?.use { input ->
+                    val bytes = limited(input, MAX_FILE)
+                    String(bytes, Charsets.UTF_8)
+                } ?: throw IllegalArgumentException("Cannot open file")
+                return "[Attached file: $filename]\n$raw"
+            }
+
+            private fun readZip(c: Context, uri: Uri, filename: String): String {
+                val out = StringBuilder("[Attached ZIP project: $filename]\n")
+                var total = 0
+                var count = 0
+                c.contentResolver.openInputStream(uri)?.use { raw ->
+                    ZipInputStream(raw).use { zip ->
+                        while (true) {
+                            val entry = zip.nextEntry ?: break
+                            if (!entry.isDirectory) {
+                                val ext = entry.name.substringAfterLast('.', "").lowercase()
+                                if (ext in textExt && count < 50 && total < MAX_TOTAL) {
+                                    val bytes = limited(zip, MAX_FILE)
+                                    val body = String(bytes, Charsets.UTF_8)
+                                    out.append("\n\n--- FILE: ").append(entry.name).append(" ---\n")
+                                    out.append(body)
+                                    total += body.length
+                                    count++
+                                }
+                            }
+                            zip.closeEntry()
+                        }
+                    }
+                } ?: throw IllegalArgumentException("Cannot open ZIP")
+                if (count == 0) out.append("\nNo readable source/config files found in ZIP.")
+                if (total >= MAX_TOTAL) out.append("\n[ZIP content shortened to fit chat context]")
+                return out.toString()
+            }
+        }
+        ''',encoding='utf-8')
+        print('NOVA chat file and ZIP attachment support added')
+        FILEPY
     - name: Restore signing key
       env:
         KEY: ${{ secrets.KEYSTORE }}
