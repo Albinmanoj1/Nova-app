@@ -715,8 +715,8 @@ jobs:
                   '    }',
                   '',
                   '    private fun asJson(text: String): String {',
-                  '        val a = text.indexOf('{')',
-                  '        val z = text.lastIndexOf('}')',
+                  "        val a = text.indexOf('{')",
+                  "        val z = text.lastIndexOf('}')",
                   '        return if (a >= 0 && z > a) text.substring(a, z + 1) else JSONObject().put("action", "chat").put("say", text).toString()',
                   '    }',
                   ''
