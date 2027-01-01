@@ -5073,9 +5073,61 @@ jobs:
         cd NOVA-GITHUB-FIXED
         sed -i "s|versionName = \"1.0\"|versionName = \"$GITHUB_RUN_NUMBER.0\"|" app/build.gradle.kts
         gradle assembleDebug --no-daemon
-    - name: Publish release
+    - name: Publish release (retry GitHub API failures)
       env:
         GH_TOKEN: ${{ github.token }}
+      shell: bash
       run: |
-        cp NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk "NOVA-v$GITHUB_RUN_NUMBER.apk"
-        gh release create "v$((200000 + GITHUB_RUN_NUMBER))" "NOVA-v$GITHUB_RUN_NUMBER.apk" --title "NOVA v$GITHUB_RUN_NUMBER" --notes "NOVA build $GITHUB_RUN_NUMBER" --latest
+        set -Eeuo pipefail
+
+        APK="NOVA-GITHUB-FIXED/app/build/outputs/apk/debug/app-debug.apk"
+        ASSET="NOVA-v${GITHUB_RUN_NUMBER}.apk"
+        TAG="v$((200000 + GITHUB_RUN_NUMBER))"
+
+        test -s "$APK" || { echo "APK not found or empty: $APK"; exit 1; }
+        cp "$APK" "$ASSET"
+        test -s "$ASSET"
+
+        # A previous attempt may have created the release even if GitHub
+        # returned HTTP 500 to the runner. Check before trying to create it.
+        release_ready=false
+        for attempt in 1 2 3 4 5; do
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Reusing it."
+            release_ready=true
+            break
+          fi
+
+          echo "Creating release $TAG (attempt $attempt/5)..."
+          if gh release create "$TAG" --title "NOVA v${GITHUB_RUN_NUMBER}" \
+              --notes "NOVA build ${GITHUB_RUN_NUMBER}" --latest; then
+            release_ready=true
+            break
+          fi
+
+          # If the API returned 500 after creating the release, the next
+          # iteration will detect it with 'gh release view'.
+          sleep $((attempt * 5))
+        done
+
+        if [ "$release_ready" != true ]; then
+          echo "Could not create or find release $TAG after 5 attempts."
+          exit 1
+        fi
+
+        uploaded=false
+        for attempt in 1 2 3 4 5; do
+          echo "Uploading $ASSET to $TAG (attempt $attempt/5)..."
+          if gh release upload "$TAG" "$ASSET" --clobber; then
+            uploaded=true
+            break
+          fi
+          sleep $((attempt * 5))
+        done
+
+        if [ "$uploaded" != true ]; then
+          echo "APK upload failed after 5 attempts."
+          exit 1
+        fi
+
+        echo "Published $ASSET to GitHub release $TAG successfully."
