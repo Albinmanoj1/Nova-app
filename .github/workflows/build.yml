@@ -523,7 +523,47 @@ jobs:
           4yU/f36qSYfgV6UduaON1pexFb10up1Od2q+Lr2sOeboz08p2Plfl0ZkYJ1ri9gO3Dl2prrZeWUKqYR4/hMQyMNzBX38f2Bnaswi
           VwEA
           P64
+          set +e
           patch -p1 < "$RUNNER_TEMP/appearance.patch"
+          PATCH_STATUS=$?
+          set -e
+          if [ "$PATCH_STATUS" -gt 1 ]; then
+            echo "Appearance patch command failed unexpectedly: $PATCH_STATUS"
+            exit "$PATCH_STATUS"
+          fi
+
+          # Repair Providers.kt appearance changes when patch line offsets differ.
+          python3 - <<'PROVIDERFIX'
+          from pathlib import Path
+          import sys
+
+          p = Path("NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant/Providers.kt")
+          if not p.exists():
+              sys.exit("Providers.kt was not generated")
+          s = p.read_text(encoding="utf-8")
+          edits = [
+              ('Text(if (model.isBlank()) "No model picked" else "Model: $model", color = Color.White)',
+               'Text(if (model.isBlank()) "No model picked" else "Model: $model", color = Ui.ink)'),
+              ('Text(m, color = Color.White, modifier = Modifier.fillMaxWidth()',
+               'Text(m, color = Ui.ink, modifier = Modifier.fillMaxWidth()'),
+              ('Text("Web search (optional)", color = Color.White)',
+               'Text("Web search (optional)", color = Ui.ink)'),
+          ]
+          for before, after in edits:
+              if before in s:
+                  s = s.replace(before, after, 1)
+              elif after not in s:
+                  sys.exit("Could not repair Providers.kt line: " + before)
+          p.write_text(s, encoding="utf-8")
+
+          rejects = list(Path("NOVA-GITHUB-FIXED").rglob("*.rej"))
+          unexpected = [x for x in rejects if x.name != "Providers.kt.rej"]
+          if unexpected:
+              sys.exit("Unexpected patch rejects: " + ", ".join(map(str, unexpected)))
+          for x in rejects:
+              x.unlink()
+          print("Providers.kt appearance patch repaired and verified")
+          PROVIDERFIX
       - name: Add memory
         run: |
           python3 - <<'MEMPY'
