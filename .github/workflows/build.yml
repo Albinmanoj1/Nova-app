@@ -4290,6 +4290,304 @@ jobs:
                       })
           '''+s[b:])
           HOMEPY
+      - name: Add calendar mail and remote control
+        run: |
+          python3 - <<'CONNPY'
+          import pathlib
+          M=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main'); J=M/'java/com/nova/assistant'
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'Connect.kt').write_text(r'''package com.nova.assistant
+
+          import android.app.Notification
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.provider.CalendarContract
+          import android.provider.Settings
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.net.URLEncoder
+          import java.text.SimpleDateFormat
+          import java.util.Calendar
+          import java.util.Date
+          import java.util.Locale
+
+          object Connect {
+              fun command(c: Context, t: String): String? {
+                  val tomorrow = Regex("tomorrow|\\bnaa?le\\b|നാളെ").containsMatchIn(t)
+                  if (Regex("meetings?\\b|events?\\b|my calendar").containsMatchIn(t) && !t.startsWith("add ") && !t.contains("remind")) return events(c, if (tomorrow) 1 else 0)
+                  if (t.startsWith("add event ")) {
+                      return try {
+                          c.startActivity(Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+                              .putExtra(CalendarContract.Events.TITLE, t.removePrefix("add event "))
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                          "Pick the time and press save."
+                      } catch (e: Exception) { "No calendar app found." }
+                  }
+                  if (t == "new mails" || t == "new mail" || t == "my mails") return mails()
+                  return null
+              }
+
+              private fun events(c: Context, offset: Int): String {
+                  if (c.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+                      try {
+                          c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + c.packageName))
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      } catch (e: Exception) {}
+                      return "Allow the calendar permission, then ask again."
+                  }
+                  val day = Calendar.getInstance().apply {
+                      add(Calendar.DAY_OF_YEAR, offset)
+                      set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                  }
+                  val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
+                      .appendPath(day.timeInMillis.toString())
+                      .appendPath((day.timeInMillis + 86_399_000L).toString()).build()
+                  val format = SimpleDateFormat("h:mm a", Locale.US)
+                  val found = mutableListOf<String>()
+                  c.contentResolver.query(uri, arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN, CalendarContract.Instances.ALL_DAY),
+                      null, null, CalendarContract.Instances.BEGIN + " ASC")?.use {
+                      while (it.moveToNext() && found.size < 6) {
+                          val time = if (it.getInt(2) == 1) "all day" else format.format(Date(it.getLong(1)))
+                          found.add("${it.getString(0)}, $time")
+                      }
+                  }
+                  val name = if (offset == 0) "today" else "tomorrow"
+                  return if (found.isEmpty()) "Nothing on your calendar $name." else "On your calendar $name: " + found.joinToString(". ")
+              }
+
+              private fun mails(): String {
+                  val service = NovaNotificationListener.live ?: return "Turn on notification access for NOVA first."
+                  val list = service.activeNotifications.orEmpty().filter { it.packageName == "com.google.android.gm" }
+                      .mapNotNull {
+                          val extras = it.notification.extras
+                          val from = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                          val about = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                          if (from == null) null else "$from: ${about.take(80)}"
+                      }.take(5)
+                  return if (list.isEmpty()) "No new mail notifications." else list.joinToString(". ")
+              }
+          }
+
+          /** Lets the owner send a few safe commands to the phone from their own Telegram bot. */
+          object Remote {
+              @Volatile private var running = false
+              private fun prefs(c: Context) = c.getSharedPreferences("nova_remote", Context.MODE_PRIVATE)
+
+              fun code(c: Context): String {
+                  var code = prefs(c).getString("code", null)
+                  if (code == null) {
+                      code = (100000 + java.security.SecureRandom().nextInt(900000)).toString()
+                      prefs(c).edit().putString("code", code).apply()
+                  }
+                  return code
+              }
+
+              fun save(c: Context, token: String) {
+                  prefs(c).edit().clear().putString("token", token.trim()).apply()
+                  if (token.isNotBlank()) start(c)
+              }
+
+              fun start(context: Context) {
+                  if (running) return
+                  val c = context.applicationContext
+                  if (prefs(c).getString("token", "").isNullOrBlank()) return
+                  running = true
+                  Thread {
+                      var offset = 0L
+                      while (true) {
+                          val token = prefs(c).getString("token", "").orEmpty()
+                          if (token.isBlank()) break
+                          try {
+                              val updates = get("https://api.telegram.org/bot$token/getUpdates?timeout=30&offset=$offset").getJSONArray("result")
+                              for (i in 0 until updates.length()) {
+                                  val update = updates.getJSONObject(i)
+                                  offset = update.getLong("update_id") + 1
+                                  val message = update.optJSONObject("message") ?: continue
+                                  // old messages are ignored, so nothing runs late
+                                  if (System.currentTimeMillis() / 1000 - message.optLong("date") > 120) continue
+                                  val chat = message.getJSONObject("chat").getLong("id")
+                                  val answer = handle(c, chat, message.optString("text").trim().lowercase())
+                                  if (answer != null) get("https://api.telegram.org/bot$token/sendMessage?chat_id=$chat&text=" + URLEncoder.encode(answer, "UTF-8"))
+                              }
+                          } catch (e: Exception) {
+                              try { Thread.sleep(30_000) } catch (x: InterruptedException) { break }
+                          }
+                      }
+                      running = false
+                  }.start()
+              }
+
+              private fun handle(c: Context, chat: Long, text: String): String? {
+                  val owner = prefs(c).getLong("owner", 0L)
+                  if (owner == 0L) {
+                      val tries = prefs(c).getInt("tries", 0)
+                      if (tries >= 10) return null
+                      if (text == "pair " + code(c)) {
+                          prefs(c).edit().putLong("owner", chat).apply()
+                          return "Paired. Send: ring, battery, location of reminders, or remind me ..."
+                      }
+                      prefs(c).edit().putInt("tries", tries + 1).apply()
+                      return null
+                  }
+                  if (chat != owner) return null
+                  return when {
+                      text == "ring" -> { FindPhone.ring(c); "Ringing." }
+                      text == "battery" -> try { Actions.run(c, "battery", JSONObject()) } catch (e: Exception) { "Not available." }
+                      text == "reminders" -> MyAlarms.command(c, "my reminders") ?: "None."
+                      text.startsWith("remind ") -> NovaTasks.command(c, text) ?: "Say a time, for example: remind me at 6 pm to call."
+                      else -> "I can do: ring, battery, reminders, remind me at <time> to <task>."
+                  }
+              }
+
+              private fun get(url: String): JSONObject {
+                  val h = URL(url).openConnection() as HttpURLConnection
+                  h.connectTimeout = 10000
+                  h.readTimeout = 40000
+                  return try { JSONObject(h.inputStream.bufferedReader().readText()) } finally { h.disconnect() }
+              }
+          }
+          ''')
+          a='        if (t == "help" || t == "nova help") {'
+          edit(J/'Brain.kt',a,'        Connect.command(c, t)?.let { return fin(it) }\n'+a)
+          edit(J/'ListenService.kt','        MorningNotes.watch(this)','        MorningNotes.watch(this)\n        Remote.start(this)')
+          H=J/'HelpActivity.kt'
+          edit(H,'        button(page, "Back up my data")','''        page.addView(TextView(this).apply {
+                      text = "Remote control: paste your own Telegram bot token, save, then send the bot: pair " + Remote.code(this@HelpActivity)
+                      setTextColor(Color.WHITE)
+                      setPadding(0, 32, 0, 8)
+                  })
+                  val token = android.widget.EditText(this).apply {
+                      hint = "Bot token"
+                      inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.GRAY)
+                  }
+                  page.addView(token)
+                  button(page, "Save token (empty turns remote off)") {
+                      Remote.save(this, token.text.toString())
+                      toast("Saved")
+                      recreate()
+                  }
+                  button(page, "Back up my data")''')
+          edit(H,'Bubble: bubble on, bubble off\n','Bubble: bubble on, bubble off\nCalendar and mail: today meetings, tomorrow events, add event dentist, new mails\n')
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. For the calendar use 'today meetings', 'tomorrow events' or 'add event' and a title; for mail use 'new mails'.")
+          m=M/'AndroidManifest.xml'
+          if 'android.permission.READ_CALENDAR' not in m.read_text():
+              edit(m,'<application','<uses-permission android:name="android.permission.READ_CALENDAR" />\n    <application')
+          CONNPY
+      - name: Add places follow up and memory import
+        run: |
+          python3 - <<'NEARPY'
+          import pathlib
+          J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+          def edit(p,old,new):
+              s=p.read_text(); assert old in s, f'{p.name}: not found: {old}'; p.write_text(s.replace(old,new,1))
+          (J/'Nearby.kt').write_text(r'''package com.nova.assistant
+
+          import android.app.AlarmManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.service.notification.StatusBarNotification
+
+          /** Places and directions in the maps app. */
+          object Nearby {
+              private val NEAR = listOf(
+                  Regex("^(?:show |find )?(?:the )?(?:nearest|nearby) (.+)$"),
+                  Regex("^(?:show |find )?(.+?) (?:near me|nearby)$"),
+                  Regex("^(?:aduthulla|aduthu ulla|അടുത്തുള്ള) (.+)$"))
+              private val ROUTE = Regex("^(?:directions?|route|navigate) (?:to )?(.+)$|^(.+?) (?:il|lekk[uh]?) (?:vazhi|route)(?: .*)?$")
+
+              fun command(c: Context, t: String): String? {
+                  val place = NEAR.firstNotNullOfOrNull { it.find(t)?.groupValues?.get(1) }
+                  val to = ROUTE.find(t)?.let { it.groupValues[1].ifBlank { it.groupValues[2] } }
+                  val uri = when {
+                      to != null -> "google.navigation:q=" + Uri.encode(to)
+                      place != null -> "geo:0,0?q=" + Uri.encode(place)
+                      else -> return null
+                  }
+                  return try {
+                      c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      if (to != null) "Showing the way to $to." else "Showing $place near you."
+                  } catch (e: Exception) { "I could not open a maps app." }
+              }
+          }
+
+          /** "follow up with ravi in 2 days": reminds only if nothing arrives from that name first. */
+          object Follow {
+              private val ASK = Regex("^follow up (?:with )?(.+?) (?:in|after) (\\d{1,2}) (day|days|hour|hours)$")
+              private val CHAT_APPS = listOf("com.whatsapp", "org.telegram", "com.google.android.gm", "com.google.android.apps.messaging", "com.instagram")
+
+              private fun prefs(c: Context) = c.getSharedPreferences("nova_follow", Context.MODE_PRIVATE)
+              private fun task(name: String) = "Follow up with $name. No reply seen yet."
+
+              fun command(c: Context, t: String): String? {
+                  val m = ASK.find(t) ?: return null
+                  val name = m.groupValues[1].trim()
+                  val amount = m.groupValues[2].toLong()
+                  val unit = if (m.groupValues[3].startsWith("day")) 86_400_000L else 3_600_000L
+                  val at = System.currentTimeMillis() + amount * unit
+                  if (!NovaTasks.schedule(c, at, task(name))) return "Allow alarms, then say it again."
+                  c.getSharedPreferences("nova_tasks", Context.MODE_PRIVATE).edit().putString(at.toString(), task(name)).apply()
+                  prefs(c).edit().putLong(name, at).apply()
+                  NovaTasks.askPermissions(c)
+                  return "Okay. If $name does not message, I will remind you."
+              }
+
+              fun arrived(c: Context, n: StatusBarNotification) {
+                  if (CHAT_APPS.none { n.packageName.startsWith(it) }) return
+                  val from = n.notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()?.lowercase() ?: return
+                  val name = prefs(c).all.keys.firstOrNull { from == it || from.startsWith("$it ") } ?: return
+                  val at = prefs(c).getLong(name, 0L)
+                  val intent = Intent(c, NovaAlarmReceiver::class.java).setData(Uri.parse("nova://task/$at"))
+                  (c.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(PendingIntent.getBroadcast(c, 0, intent,
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                  c.getSharedPreferences("nova_tasks", Context.MODE_PRIVATE).edit().remove(at.toString()).apply()
+                  prefs(c).edit().remove(name).apply()
+              }
+          }
+          ''')
+          edit(J/'NovaNotificationListener.kt','if (sbn != null) Phone2.announce(this, sbn)','''if (sbn != null) {
+                      Phone2.announce(this, sbn)
+                      Follow.arrived(this, sbn)
+                  }''')
+          a='        NovaTasks.command(c, raw)?.let { return fin(it) }\n'
+          edit(J/'Brain.kt',a,'        Follow.command(c, t)?.let { return fin(it) }\n        Nearby.command(c, t)?.let { return fin(it) }\n'+a)
+          H=J/'HelpActivity.kt'
+          edit(H,'        button(page, "Back up my data")','''        page.addView(TextView(this).apply {
+                      text = "Memory from another AI: paste it here, one fact per line. NOVA sends memory to your AI with questions, so leave out passwords."
+                      setTextColor(Color.WHITE)
+                      setPadding(0, 32, 0, 8)
+                  })
+                  val facts = android.widget.EditText(this).apply {
+                      hint = "Paste here"
+                      minLines = 3
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.GRAY)
+                  }
+                  page.addView(facts)
+                  button(page, "Import memory") {
+                      val old = Memory.all(this)
+                      val new = facts.text.toString().lines().map { it.trim().trimStart('-', '*', ' ').take(200) }
+                          .filter { it.length > 2 && it !in old }.distinct()
+                      val room = 50 - old.size
+                      if (new.isEmpty()) toast("Nothing new to add")
+                      else if (room <= 0) toast("Memory is full")
+                      else {
+                          Memory.save(this, old + new.take(room))
+                          toast("Added " + minOf(new.size, room) + " of " + new.size)
+                          facts.setText("")
+                      }
+                  }
+                  button(page, "Back up my data")''')
+          edit(H,'Bubble: bubble on, bubble off\n','Bubble: bubble on, bubble off\nPlaces: nearest petrol pump, hospital near me, directions to Kochi\nFollow up: follow up with Ravi in 2 days\n')
+          edit(J/'Live.kt',"For help with a question on paper use 'solve this'.","For help with a question on paper use 'solve this'. For places use 'nearest' and the place, or 'directions to' and the place. To chase a reply use 'follow up with NAME in 2 days'.")
+          NEARPY
       - name: Restore signing key
         env:
           KEY: ${{ secrets.KEYSTORE }}
