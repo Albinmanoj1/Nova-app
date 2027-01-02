@@ -5042,7 +5042,10 @@ jobs:
                                 colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Color.Transparent, focusedBorderColor = Color.Transparent,
                                     unfocusedTextColor = Ui.ink, focusedTextColor = Ui.ink, cursorColor = Color(0xFF9CC7FF)))
         '''
-        assert s.count(anchor)==1, f'Error repair UI anchor expected once, found {s.count(anchor)}'
+        import re
+        found=re.findall(r'[ \t]*OutlinedTextField\(text, \{ text = it \}.*?cursorColor = Color\(0xFF9CC7FF\)\)\)\n', s, flags=re.S)
+        assert len(found)==1, f'Error repair UI anchor expected once, found {len(found)}'
+        anchor=found[0]
         button='''                            Button(
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = !PhotoChat.busy && (text.isNotBlank() || photo != null),
