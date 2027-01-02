@@ -5444,6 +5444,167 @@ jobs:
             p.write_text(s, encoding="utf-8")
         print("Main Chat tab now opens the full AI Chat screen")
         CHATNAV
+    - name: ChatGPT style chat screen
+      run: |
+        python3 - <<'GPTUIPY'
+        import pathlib
+        J=pathlib.Path('NOVA-GITHUB-FIXED/app/src/main/java/com/nova/assistant')
+        (J/'NovaMd.kt').write_text(r'''package com.nova.assistant
+
+        import androidx.compose.foundation.text.selection.SelectionContainer
+        import androidx.compose.material3.Text
+        import androidx.compose.runtime.Composable
+        import androidx.compose.ui.text.SpanStyle
+        import androidx.compose.ui.text.buildAnnotatedString
+        import androidx.compose.ui.text.font.FontFamily
+        import androidx.compose.ui.text.font.FontWeight
+        import androidx.compose.ui.text.withStyle
+        import androidx.compose.ui.unit.sp
+
+        /** Headings, bullets, bold and inline code, so replies do not show raw ** and ## marks. */
+        @Composable
+        fun NovaMd(value: String) {
+            val styled = buildAnnotatedString {
+                value.lines().forEachIndexed { i, raw ->
+                    if (i > 0) append("\n")
+                    val heading = raw.trimStart().startsWith("#")
+                    var line = if (heading) raw.trimStart().trimStart('#').trim() else raw
+                    if (line.trimStart().startsWith("- ") || line.trimStart().startsWith("* ")) {
+                        line = line.replaceFirst(Regex("[-*] "), "\u2022 ")
+                    }
+                    withStyle(SpanStyle(fontWeight = if (heading) FontWeight.Bold else null, fontSize = if (heading) 19.sp else 16.sp)) {
+                        var at = 0
+                        for (m in Regex("\\*\\*(.+?)\\*\\*|`([^`]+)`").findAll(line)) {
+                            append(line.substring(at, m.range.first))
+                            val bold = m.groupValues[1]
+                            if (bold.isNotEmpty()) withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(bold) }
+                            else withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(m.groupValues[2]) }
+                            at = m.range.last + 1
+                        }
+                        append(line.substring(at))
+                    }
+                }
+            }
+            SelectionContainer { Text(styled, color = androidx.compose.ui.graphics.Color.White, lineHeight = 24.sp) }
+        }
+        ''')
+        C=J/'ChatActivity.kt'; s=C.read_text()
+        s=s.replace('SelectionContainer { Text(value, color = Ui.ink, lineHeight = 22.sp) }','NovaMd(value)')
+        s=s.replace('SelectionContainer { Text(value.substring(cursor, m.range.first).trimEnd(), color = Ui.ink, lineHeight = 22.sp) }','NovaMd(value.substring(cursor, m.range.first).trimEnd())')
+        a=s.index('    Column(Modifier.fillMaxSize().background(Ui.page)) {')
+        ui=r'''    var menu by remember { mutableStateOf(false) }
+            var plus by remember { mutableStateOf(false) }
+            var work by remember { mutableStateOf(false) }
+            val round = androidx.compose.foundation.shape.CircleShape
+            val grey = Color(0xFF2F2F2F)
+            val dim = Color(0xFF9B9B9B)
+            fun go(settings: Boolean) {
+                c.startActivity(Intent(c, MainActivity::class.java).putExtra("open_settings", settings)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            }
+            fun submit() {
+                val t = text
+                val p = photo
+                if (PhotoChat.busy || (t.isBlank() && p == null)) return
+                text = ""
+                photo = null
+                if (work) {
+                    val reply = Agent.command(c, "agent $t") ?: "Type the task first."
+                    android.widget.Toast.makeText(c, reply, android.widget.Toast.LENGTH_LONG).show()
+                } else PhotoChat.send(c, t, p) { text = t; photo = p }
+            }
+            Column(Modifier.fillMaxSize().background(Color.Black).imePadding()) {
+                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        Box(Modifier.size(44.dp).background(grey, round).clickable { menu = true }, contentAlignment = Alignment.Center) {
+                            Text("\u2630", color = Color.White, fontSize = 20.sp)
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("History") }, onClick = { menu = false; c.startActivity(Intent(c, HistoryActivity::class.java)) })
+                            DropdownMenuItem(text = { Text("Home") }, onClick = { menu = false; go(false) })
+                            DropdownMenuItem(text = { Text("Settings") }, onClick = { menu = false; go(true) })
+                            DropdownMenuItem(text = { Text("Fix build error (YAML)") }, onClick = {
+                                menu = false
+                                work = false
+                                text = "Analyse this GitHub Actions build error and give the corrected full YAML:\n" + text
+                            })
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(Modifier.background(grey, RoundedCornerShape(24.dp)).padding(4.dp)) {
+                        listOf(false to "Chat", true to "\u2726 Work").forEach { (isWork, label) ->
+                            Text(label, color = if (isWork) Color(0xFFA9C4FF) else Color.White, fontSize = 14.sp,
+                                modifier = Modifier.background(if (work == isWork) Color(0xFF171717) else Color.Transparent, RoundedCornerShape(20.dp))
+                                    .clickable { work = isWork }.padding(horizontal = 22.dp, vertical = 9.dp))
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.size(44.dp).background(grey, round).clickable(enabled = !PhotoChat.busy) {
+                        PhotoChat.log.clear(); History.save(c, emptyList())
+                    }, contentAlignment = Alignment.Center) { Text("\u270E", color = Color.White, fontSize = 20.sp) }
+                }
+                if (PhotoChat.log.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text(if (work) "What should I do on your phone?" else "What can I help with?", color = Color.White, fontSize = 22.sp)
+                    }
+                } else LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), state = list,
+                    contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    items(PhotoChat.log) { m ->
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {
+                            m.photo?.let { Image(it.asImageBitmap(), "attachment", Modifier.widthIn(max = 260.dp).heightIn(max = 240.dp)) }
+                            if (m.mine) Box(Modifier.widthIn(max = 300.dp).background(grey, RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                                NovaMessageText(m.text)
+                            } else {
+                                NovaMessageText(m.text)
+                                Text("\u29C9 Copy", color = dim, fontSize = 13.sp, modifier = Modifier.clickable {
+                                    val cm = c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("NOVA reply", m.text))
+                                    android.widget.Toast.makeText(c, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+                                }.padding(vertical = 8.dp))
+                            }
+                        }
+                    }
+                }
+                if (PhotoChat.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Color(0xFF3B82F6))
+                photo?.let {
+                    Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Image(it.asImageBitmap(), "Selected attachment", Modifier.size(56.dp))
+                        Spacer(Modifier.weight(1f))
+                        Text("\u2715", color = Color.White, fontSize = 20.sp, modifier = Modifier.clickable { photo = null }.padding(12.dp))
+                    }
+                }
+                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(10.dp).background(grey, RoundedCornerShape(30.dp)).padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        Text("+", color = Color.White, fontSize = 28.sp, modifier = Modifier.clickable { plus = true }.padding(horizontal = 12.dp))
+                        DropdownMenu(expanded = plus, onDismissRequest = { plus = false }) {
+                            DropdownMenuItem(text = { Text("Photo") }, onClick = { plus = false; pick.launch("image/*") })
+                            DropdownMenuItem(text = { Text("Camera") }, onClick = {
+                                plus = false
+                                if (c.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
+                                else perm.launch(Manifest.permission.CAMERA)
+                            })
+                            DropdownMenuItem(text = { Text("PDF") }, onClick = { plus = false; document.launch("application/pdf") })
+                            DropdownMenuItem(text = { Text("File / ZIP") }, onClick = { plus = false; attachFile.launch(arrayOf("*/*")) })
+                            DropdownMenuItem(text = { Text("Edit photo in Gemini") }, onClick = { plus = false; GeminiShare.send(c, photo, text) })
+                        }
+                    }
+                    Box(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                        if (text.isEmpty()) Text("Ask NOVA", color = dim, fontSize = 16.sp)
+                        androidx.compose.foundation.text.BasicTextField(text, { text = it }, Modifier.fillMaxWidth(), maxLines = 6,
+                            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 16.sp),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.White))
+                    }
+                    Text("\uD83C\uDFA4", fontSize = 20.sp, modifier = Modifier.clickable { startVoice() }.padding(8.dp))
+                    val ready = text.isNotBlank() || photo != null
+                    Box(Modifier.size(42.dp).background(Color(0xFF3B82F6), round).clickable { if (ready) submit() else go(false) },
+                        contentAlignment = Alignment.Center) { Text(if (ready) "\u2191" else "\u224B", color = Color.White, fontSize = 22.sp) }
+                }
+            }
+        }
+        '''
+        C.write_text(s[:a]+ui)
+        GPTUIPY
     - name: Build APK
       run: |
         cd NOVA-GITHUB-FIXED
